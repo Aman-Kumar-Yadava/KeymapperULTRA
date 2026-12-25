@@ -18,7 +18,7 @@ jobs:
   build-debug-apk:
     name: Build Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -31,22 +31,73 @@ jobs:
           java-version: '21'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+      - name: Install Android SDK 37.0 & accept licenses
+        shell: bash
+        run: |
+          set -e
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "Using Android SDK at: $SDK_DIR"
+
+          # Find sdkmanager
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found in $SDK_DIR"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+
+          # Avoid SIGPIPE (exit 141) under pipefail when piping yes into sdkmanager
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
+
+          # Fallback symlink if any tool queries android-37 instead of android-37.0
+          if [ -d "$SDK_DIR/platforms/android-37.0" ] && [ ! -e "$SDK_DIR/platforms/android-37" ]; then
+            ln -s android-37.0 "$SDK_DIR/platforms/android-37"
+          fi
+
+          echo "Installed platforms:"
+          ls -la "$SDK_DIR/platforms"
+          echo "Installed build-tools:"
+          ls -la "$SDK_DIR/build-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare debug signing keystore
+        shell: bash
         run: |
-          if [ -f "debug.keystore.base64" ]; then
+          set -e
+          KEYSTORE_OK=false
+          if [ -f "debug.keystore.base64" ] && [ -s "debug.keystore.base64" ]; then
             echo "Restoring debug.keystore from debug.keystore.base64..."
-            tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
+            if tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore 2>/dev/null; then
+              if keytool -list -keystore debug.keystore -storepass android > /dev/null 2>&1; then
+                echo "Restored debug.keystore verified."
+                KEYSTORE_OK=true
+              else
+                echo "Decoded debug.keystore invalid; will generate fallback."
+                rm -f debug.keystore
+              fi
+            fi
+          elif [ -f "debug.keystore" ]; then
+            if keytool -list -keystore debug.keystore -storepass android > /dev/null 2>&1; then
+              KEYSTORE_OK=true
+            fi
+          fi
+
+          if [ "$KEYSTORE_OK" != "true" ]; then
             echo "Generating fallback debug.keystore..."
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -58,20 +109,25 @@ jobs:
           fi
 
       - name: Ensure .env exists for Secrets plugin
+        shell: bash
         run: |
           if [ ! -f ".env" ] && [ -f ".env.example" ]; then
             cp .env.example .env
           fi
 
       - name: Build Debug APK
+        shell: bash
         run: |
+          set -e
+          sed -i 's/\r$//' gradlew
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
 
       - name: Verify APK output
         id: locate_apk
+        shell: bash
         run: |
-          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" | head -n 1)
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
           if [ -z "$APK_PATH" ]; then
             echo "No debug APK found!"
             exit 1
@@ -89,6 +145,7 @@ jobs:
           retention-days: 30
 
       - name: Write build summary
+        shell: bash
         run: |
           echo "### KeyForge Debug APK Ready" >> "$GITHUB_STEP_SUMMARY"
           echo "- **Artifact:** \`KeyForge-debug-apk\`" >> "$GITHUB_STEP_SUMMARY"
