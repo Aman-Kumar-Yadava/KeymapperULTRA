@@ -9,8 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,10 +46,12 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,9 +69,12 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.KeyForgeApp
 import com.example.data.model.ComponentType
 import com.example.data.model.KeyNode
 import com.example.data.model.MouseDisplayPosition
@@ -89,6 +92,7 @@ import com.example.ui.theme.KfMidnight
 import com.example.ui.theme.KfPanelElevated
 import com.example.ui.theme.KfPanelSurface
 import com.example.ui.theme.KfTextPrimary
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -898,39 +902,43 @@ private fun WhiteActionButton(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HotkeyCaptureDialog(
     title: String,
     onPicked: (Int, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val app = context.applicationContext as? KeyForgeApp
     val focusRequester = remember { FocusRequester() }
+    val latestOnPicked by rememberUpdatedState(onPicked)
+    var hasCaptured by remember { mutableStateOf(false) }
+
+    fun deliverCapture(code: Int, label: String) {
+        if (hasCaptured) return
+        hasCaptured = true
+        app?.container?.inputBridge?.setNextInputCaptureListener(null)
+        latestOnPicked(code, label)
+    }
+
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
 
-    val quickBindings = listOf(
-        KeyLabelMapper.CODE_MOUSE_LEFT to "Mouse-L",
-        KeyLabelMapper.CODE_MOUSE_RIGHT to "Mouse-R",
-        KeyLabelMapper.CODE_MOUSE_MIDDLE to "Mouse-M",
-        KeyLabelMapper.CODE_SCROLL_UP to "Scroll-U",
-        KeyLabelMapper.CODE_SCROLL_DOWN to "Scroll-D",
-        KeyLabelMapper.CODE_MOUSE_SIDE_1 to "Mouse-4",
-        KeyLabelMapper.CODE_MOUSE_SIDE_2 to "Mouse-5",
-        android.view.KeyEvent.KEYCODE_SPACE to "Space",
-        android.view.KeyEvent.KEYCODE_Q to "Q",
-        android.view.KeyEvent.KEYCODE_E to "E",
-        android.view.KeyEvent.KEYCODE_R to "R",
-        android.view.KeyEvent.KEYCODE_F to "F",
-        android.view.KeyEvent.KEYCODE_C to "C",
-        android.view.KeyEvent.KEYCODE_Z to "Z",
-        android.view.KeyEvent.KEYCODE_G to "G",
-        android.view.KeyEvent.KEYCODE_TAB to "Tab",
-        android.view.KeyEvent.KEYCODE_GRAVE to "~",
-        android.view.KeyEvent.KEYCODE_CTRL_LEFT to "L-Ctrl",
-        android.view.KeyEvent.KEYCODE_ALT_LEFT to "L-Alt"
-    )
+    // Hook into live evdev stream (Root/Shizuku) so ANY keyboard key, mouse click, scroll,
+    // or mouse movement is auto-detected immediately even if Android swallows it!
+    DisposableEffect(app) {
+        val bridge = app?.container?.inputBridge
+        bridge?.setNextInputCaptureListener { code, label ->
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            mainHandler.post {
+                deliverCapture(code, label)
+            }
+        }
+        onDispose {
+            bridge?.setNextInputCaptureListener(null)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -945,42 +953,42 @@ fun HotkeyCaptureDialog(
             }
         },
         text = {
-            Column(
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .fillMaxWidth()
+                    .height(132.dp)
                     .focusRequester(focusRequester)
                     .focusable()
                     .onPreviewKeyEvent { ev ->
                         if (ev.type == KeyEventType.KeyDown) {
                             val code = ev.nativeKeyEvent.keyCode
-                            onPicked(code, KeyLabelMapper.labelForKeyCode(code))
+                            deliverCapture(code, KeyLabelMapper.labelForKeyCode(code))
                             true
                         } else false
-                    },
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Dedicated live mouse/scroll capture pad
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(74.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(KfPanelElevated)
-                        .border(1.5.dp, KfCyanAccent, RoundedCornerShape(10.dp))
-                        .pointerInput(Unit) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    if (event.type == PointerEventType.Scroll) {
+                    }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(KfPanelElevated)
+                    .border(2.dp, KfCyanAccent, RoundedCornerShape(12.dp))
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            var moveAccum = 0f
+                            var lastPosX: Float? = null
+                            var lastPosY: Float? = null
+                            while (!hasCaptured) {
+                                val event = awaitPointerEvent()
+                                when (event.type) {
+                                    PointerEventType.Scroll -> {
                                         val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                                         if (scrollY < 0f) {
-                                            onPicked(KeyLabelMapper.CODE_SCROLL_UP, "Scroll-U")
+                                            deliverCapture(KeyLabelMapper.CODE_SCROLL_UP, "Scroll-U")
                                             break
                                         } else if (scrollY > 0f) {
-                                            onPicked(KeyLabelMapper.CODE_SCROLL_DOWN, "Scroll-D")
+                                            deliverCapture(KeyLabelMapper.CODE_SCROLL_DOWN, "Scroll-D")
                                             break
                                         }
-                                    } else if (event.type == PointerEventType.Press) {
+                                    }
+                                    PointerEventType.Press -> {
                                         val btns = event.buttons
                                         val picked = when {
                                             btns.isSecondaryPressed -> KeyLabelMapper.CODE_MOUSE_RIGHT to "Mouse-R"
@@ -991,44 +999,49 @@ fun HotkeyCaptureDialog(
                                             else -> null
                                         }
                                         if (picked != null) {
-                                            onPicked(picked.first, picked.second)
+                                            deliverCapture(picked.first, picked.second)
                                             break
                                         }
                                     }
+                                    PointerEventType.Move -> {
+                                        val pos = event.changes.firstOrNull()?.position
+                                        if (pos != null) {
+                                            val lx = lastPosX
+                                            val ly = lastPosY
+                                            if (lx != null && ly != null) {
+                                                moveAccum += abs(pos.x - lx) + abs(pos.y - ly)
+                                                if (moveAccum >= 18f) {
+                                                    deliverCapture(KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move")
+                                                    break
+                                                }
+                                            }
+                                            lastPosX = pos.x
+                                            lastPosY = pos.y
+                                        }
+                                    }
+                                    else -> Unit
                                 }
                             }
                         }
-                        .testTag("hotkey_capture_live_pad")
-                ) {
-                    Text(
-                        text = "Press ANY keyboard key,\nclick Mouse button, or Scroll wheel here",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = KfCyanAccent,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text("Quick pick:", style = MaterialTheme.typography.labelSmall, color = KfTextPrimary.copy(alpha = 0.75f))
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    quickBindings.forEach { (code, label) ->
-                        Surface(
-                            onClick = { onPicked(code, label) },
-                            color = KfMidnight,
-                            shape = RoundedCornerShape(6.dp),
-                            border = BorderStroke(1.dp, KfIndigoPrimary)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
-                            ) {
-                                Text(label, style = MaterialTheme.typography.labelMedium, color = KfTextPrimary)
-                            }
-                        }
                     }
+                    .padding(16.dp)
+                    .testTag("hotkey_capture_live_pad")
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "Listening for next input…",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = KfCyanAccent,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Press ANY keyboard key, click or scroll mouse,\nor move mouse — it binds automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = KfTextPrimary.copy(alpha = 0.85f),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         },
@@ -1037,7 +1050,7 @@ fun HotkeyCaptureDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = KfIndigoPrimary)
             ) {
-                Text("Skip / Close")
+                Text("Cancel")
             }
         }
     )

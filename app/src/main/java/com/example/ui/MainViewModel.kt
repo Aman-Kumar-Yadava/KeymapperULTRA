@@ -21,6 +21,7 @@ import com.example.data.model.SystemStatusSnapshot
 import com.example.engine.GameInputBridge
 import com.example.engine.PrivilegeManager
 import com.example.service.KeymapOverlayService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -187,20 +188,24 @@ class MainViewModel(
     fun launchGame(context: Context, game: GameEntry) {
         viewModelScope.launch {
             repository.markGameLaunched(game.packageName)
-            if (preferences.value.autoStartOverlayOnLaunch && systemStatus.value.overlayPermissionGranted) {
-                KeymapOverlayService.startOverlay(
-                    context = context,
-                    profileId = game.activeProfileId,
-                    gamePackage = game.packageName,
-                    gameName = game.displayName
-                )
-            }
             val launchIntent = repository.appsRepository.getLaunchIntent(game.packageName)
             if (launchIntent != null) {
-                runCatching { context.startActivity(launchIntent) }
-                    .onFailure {
-                        Toast.makeText(context, "Unable to launch ${game.displayName}", Toast.LENGTH_SHORT).show()
-                    }
+                val launched = runCatching {
+                    context.startActivity(launchIntent)
+                    true
+                }.onFailure {
+                    Toast.makeText(context, "Unable to launch ${game.displayName}", Toast.LENGTH_SHORT).show()
+                }.getOrDefault(false)
+
+                if (launched && preferences.value.autoStartOverlayOnLaunch && systemStatus.value.overlayPermissionGranted) {
+                    delay(500L)
+                    KeymapOverlayService.startOverlay(
+                        context = context.applicationContext,
+                        profileId = game.activeProfileId,
+                        gamePackage = game.packageName,
+                        gameName = game.displayName
+                    )
+                }
             } else {
                 _statusBannerMessage.value = "Launch intent unavailable for ${game.displayName}."
             }
@@ -354,6 +359,14 @@ class MainViewModel(
             endXRatio = (n.endXRatio + dx).coerceIn(0.04f, 0.96f),
             endYRatio = (n.endYRatio + dy).coerceIn(0.06f, 0.94f)
         )
+        _editorState.value = state.copy(nodes = updated, hasUnsavedChanges = true)
+    }
+
+    fun resizeNode(index: Int, radiusDp: Float) {
+        val state = _editorState.value
+        if (index !in state.nodes.indices) return
+        val updated = state.nodes.toMutableList()
+        updated[index] = updated[index].copy(radiusDp = radiusDp.coerceIn(18f, 76f))
         _editorState.value = state.copy(nodes = updated, hasUnsavedChanges = true)
     }
 

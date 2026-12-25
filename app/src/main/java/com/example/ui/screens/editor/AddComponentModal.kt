@@ -126,7 +126,7 @@ fun AddComponentModal(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Pick a category — next key/mouse press binds immediately",
+                            text = "Pick a category — next input (key/mouse/move) auto-binds",
                             style = MaterialTheme.typography.labelSmall,
                             color = KfCyanAccent,
                             textAlign = TextAlign.Center

@@ -11,6 +11,7 @@ object KeyLabelMapper {
     const val CODE_SCROLL_DOWN = -5
     const val CODE_MOUSE_SIDE_1 = -6
     const val CODE_MOUSE_SIDE_2 = -7
+    const val CODE_MOUSE_MOVE = -8
 
     fun labelForKeyCode(keyCode: Int): String = when (keyCode) {
         CODE_MOUSE_LEFT -> "Mouse-L"
@@ -20,6 +21,7 @@ object KeyLabelMapper {
         CODE_SCROLL_DOWN -> "Scroll-D"
         CODE_MOUSE_SIDE_1 -> "Mouse-4"
         CODE_MOUSE_SIDE_2 -> "Mouse-5"
+        CODE_MOUSE_MOVE -> "Mouse-Move"
         KeyEvent.KEYCODE_CTRL_LEFT -> "L-Ctrl"
         KeyEvent.KEYCODE_CTRL_RIGHT -> "R-Ctrl"
         KeyEvent.KEYCODE_ALT_LEFT -> "L-Alt"

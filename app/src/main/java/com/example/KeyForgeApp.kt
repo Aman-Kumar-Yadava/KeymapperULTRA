@@ -15,7 +15,10 @@ class AppContainer(application: Application) {
     val repository: KeyForgeRepository = KeyForgeRepository(database.keyForgeDao(), appsRepository)
     val settingsStore: SettingsDataStore = SettingsDataStore(application)
     val privilegeManager: PrivilegeManager = PrivilegeManager(application)
-    val inputDispatcher: InputDispatcher = InputDispatcher(privilegeManager)
+    val inputDispatcher: InputDispatcher = InputDispatcher(
+        privilegeManager = privilegeManager,
+        appApkPath = application.applicationInfo.sourceDir.orEmpty()
+    )
 
     @Volatile
     var onMouseModeCallback: ((com.example.data.model.MouseControlMode) -> Unit)? = null

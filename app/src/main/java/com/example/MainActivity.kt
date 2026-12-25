@@ -298,6 +298,7 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                             onOpenNodeSettings = vm::openNodeSettings,
                             onCloseNodeSettings = vm::closeNodeSettings,
                             onMoveNode = vm::moveNode,
+                            onResizeNode = vm::resizeNode,
                             onUpdateNode = vm::updateNode,
                             onDeleteNode = vm::deleteNode,
                             onOpenAddDialog = { vm.toggleAddComponentDialog(true) },

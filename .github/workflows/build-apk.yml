@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-debug-apk:
@@ -127,27 +127,53 @@ jobs:
         id: locate_apk
         shell: bash
         run: |
+          set -e
           APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
           if [ -z "$APK_PATH" ]; then
             echo "No debug APK found!"
             exit 1
           fi
-          echo "Found APK: $APK_PATH"
-          ls -lh "$APK_PATH"
-          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          RELEASE_APK="KeyForge-debug.apk"
+          cp "$APK_PATH" "$RELEASE_APK"
+          echo "Found APK: $APK_PATH -> $RELEASE_APK"
+          ls -lh "$RELEASE_APK"
+          echo "apk_path=$RELEASE_APK" >> "$GITHUB_OUTPUT"
+          echo "release_tag=build-${{ github.run_number }}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: KeyForge-debug-apk
-          path: ${{ steps.locate_apk.outputs.apk_path }}
-          if-no-files-found: error
-          retention-days: 30
+      - name: Publish GitHub Release with direct APK
+        if: github.event_name != 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="${{ steps.locate_apk.outputs.release_tag }}"
+          APK="${{ steps.locate_apk.outputs.apk_path }}"
+          SHORT_SHA="$(echo "${{ github.sha }}" | cut -c1-7)"
 
-      - name: Write build summary
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Updating existing release $TAG..."
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            echo "Creating release $TAG..."
+            gh release create "$TAG" "$APK" \
+              --title "KeyForge Build #${{ github.run_number }} ($SHORT_SHA)" \
+              --notes "Direct Android APK download for commit \`$SHORT_SHA\`. Tap **KeyForge-debug.apk** under Assets to download and install directly (no zip extraction needed)." \
+              --target "${{ github.sha }}" \
+              --latest
+          fi
+
+          RELEASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/tag/$TAG"
+          DOWNLOAD_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG/$APK"
+          echo "### KeyForge APK Released (No ZIP)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Release:** [$TAG]($RELEASE_URL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Direct APK Download:** [KeyForge-debug.apk]($DOWNLOAD_URL)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Tap the APK link above (or open the **Releases** tab in your repo) to download and install directly on Android." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: PR build summary
+        if: github.event_name == 'pull_request'
         shell: bash
         run: |
-          echo "### KeyForge Debug APK Ready" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Artifact:** \`KeyForge-debug-apk\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- **Path:** \`${{ steps.locate_apk.outputs.apk_path }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Download the artifact zip from this workflow run, extract the \`.apk\`, and install it on your Android device." >> "$GITHUB_STEP_SUMMARY"
+          echo "### KeyForge Debug APK Built Successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "- **Output:** \`${{ steps.locate_apk.outputs.apk_path }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- GitHub Releases are published on pushes to \`main\`/\`master\` or manual workflow runs." >> "$GITHUB_STEP_SUMMARY"

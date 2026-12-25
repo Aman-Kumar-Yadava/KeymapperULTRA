@@ -9,6 +9,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -16,11 +17,11 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
-import android.view.PointerIcon
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -113,7 +114,6 @@ class KeymapOverlayService : Service() {
     private var quickMenuView: View? = null
     private var hudOverlayView: FrameLayout? = null
     private var crosshairView: View? = null
-    private var pointerCatcherView: View? = null
     private var editOverlayView: FrameLayout? = null
 
     private var currentProfileId: Long = 0L
@@ -141,6 +141,14 @@ class KeymapOverlayService : Service() {
             serviceScope.launch {
                 applyMouseMode(mode)
             }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        syncInputBridge()
+        if (isTargetAppVisible && !isEditMode) {
+            showHudOverlay()
         }
     }
 
@@ -347,100 +355,46 @@ class KeymapOverlayService : Service() {
         hudOverlayView = null
         removeViewSafe(crosshairView)
         crosshairView = null
-        removeViewSafe(pointerCatcherView)
-        pointerCatcherView = null
         removeViewSafe(editOverlayView)
         editOverlayView = null
     }
 
+    private fun realScreenSize(): Pair<Int, Int> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            bounds.width().coerceAtLeast(100) to bounds.height().coerceAtLeast(100)
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.getRealMetrics(dm)
+            val w = if (dm.widthPixels > 0) dm.widthPixels else resources.displayMetrics.widthPixels
+            val h = if (dm.heightPixels > 0) dm.heightPixels else resources.displayMetrics.heightPixels
+            w.coerceAtLeast(100) to h.coerceAtLeast(100)
+        }
+    }
+
     private fun syncInputBridge() {
-        val dm = resources.displayMetrics
+        val (w, h) = realScreenSize()
         app.container.inputBridge.updateMapping(
             newNodes = workingNodes.toList(),
-            width = dm.widthPixels,
-            height = dm.heightPixels,
+            width = w,
+            height = h,
             toggleKeyCode = toggleModeKeyCode
         )
     }
 
+    /**
+     * Never attach a focusable overlay window over fullscreen games — doing so steals window
+     * focus and causes black screens on Vulkan/SurfaceView games. Input arrives directly from
+     * the privileged `getevent -l` stream while the game retains 100% normal focus and rendering.
+     */
     private fun applyMouseMode(mode: MouseControlMode) {
         currentMouseMode = mode
         if (isTargetAppVisible && mode == MouseControlMode.VIEW_HIDDEN && hidePointerInViewMode && !isEditMode) {
-            showPointerHiddenCatcher()
             showCenterCrosshair()
         } else {
-            removeViewSafe(pointerCatcherView)
-            pointerCatcherView = null
             removeViewSafe(crosshairView)
             crosshairView = null
-        }
-    }
-
-    private fun showPointerHiddenCatcher() {
-        if (pointerCatcherView != null) return
-        val catcher = View(this).apply {
-            setBackgroundColor(Color.TRANSPARENT)
-            isFocusable = true
-            isFocusableInTouchMode = true
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                pointerIcon = PointerIcon.getSystemIcon(this@KeymapOverlayService, PointerIcon.TYPE_NULL)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setOnCapturedPointerListener { _, event ->
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
-                            app.container.inputBridge.onCapturedMouseDelta(event.x, event.y)
-                        }
-                        MotionEvent.ACTION_BUTTON_PRESS -> {
-                            KeyLabelMapper.codeFromMouseButton(event.actionButton)?.let {
-                                app.container.inputBridge.onDirectKeyEvent(it, true)
-                            }
-                        }
-                        MotionEvent.ACTION_BUTTON_RELEASE -> {
-                            KeyLabelMapper.codeFromMouseButton(event.actionButton)?.let {
-                                app.container.inputBridge.onDirectKeyEvent(it, false)
-                            }
-                        }
-                        MotionEvent.ACTION_SCROLL -> {
-                            val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
-                            if (v > 0f) app.container.inputBridge.onDirectKeyEvent(KeyLabelMapper.CODE_SCROLL_UP, true)
-                            else if (v < 0f) app.container.inputBridge.onDirectKeyEvent(KeyLabelMapper.CODE_SCROLL_DOWN, true)
-                        }
-                    }
-                    true
-                }
-            }
-            setOnKeyListener { _, keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    app.container.inputBridge.onDirectKeyEvent(keyCode, true)
-                } else if (event.action == KeyEvent.ACTION_UP) {
-                    app.container.inputBridge.onDirectKeyEvent(keyCode, false)
-                }
-                true
-            }
-        }
-
-        // Tiny 2x2px corner anchor that holds invisible pointer icon / pointer capture without blocking game touch
-        val params = WindowManager.LayoutParams(
-            dp(2f),
-            dp(2f),
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-
-        pointerCatcherView = catcher
-        runCatching {
-            windowManager.addView(catcher, params)
-            catcher.post {
-                catcher.requestFocus()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    catcher.requestPointerCapture()
-                }
-            }
         }
     }
 
@@ -500,8 +454,9 @@ class KeymapOverlayService : Service() {
         root.alpha = overlayOpacity
 
         root.post {
-            val w = root.width.coerceAtLeast(resources.displayMetrics.widthPixels)
-            val h = root.height.coerceAtLeast(resources.displayMetrics.heightPixels)
+            val (rw, rh) = realScreenSize()
+            val w = root.width.coerceAtLeast(rw)
+            val h = root.height.coerceAtLeast(rh)
             root.removeAllViews()
             workingNodes.forEach { node ->
                 val chip = createKeyNodeView(node, interactive = false)
@@ -752,10 +707,12 @@ class KeymapOverlayService : Service() {
         fun showCapturePrompt(nodeIndex: Int, onDone: () -> Unit) {
             if (nodeIndex !in workingNodes.indices) return
             modalLayer.removeAllViews()
+            var captured = false
+
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(18f), dp(16f), dp(18f), dp(16f))
+                setPadding(dp(20f), dp(18f), dp(20f), dp(16f))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(14f).toFloat()
                     setColor(Color.parseColor("#F5121836"))
@@ -765,29 +722,40 @@ class KeymapOverlayService : Service() {
                 isFocusableInTouchMode = true
             }
             val title = TextView(this).apply {
-                text = "Press Key or Mouse Button"
+                text = "Listening for next input…"
                 setTextColor(Color.parseColor("#FF38BDF8"))
                 textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
             }
             val sub = TextView(this).apply {
-                text = "Binding \"${workingNodes[nodeIndex].label}\"\nPress keyboard key, mouse click, or pick below:"
+                text = "Binding \"${workingNodes[nodeIndex].label}\"\nPress ANY keyboard key, click/scroll mouse,\nor move mouse — it binds automatically."
                 setTextColor(Color.WHITE)
                 textSize = 12f
                 gravity = Gravity.CENTER
-                setPadding(0, dp(6f), 0, dp(10f))
+                setPadding(0, dp(8f), 0, dp(12f))
             }
             card.addView(title)
             card.addView(sub)
 
             fun bindAndClose(code: Int, label: String) {
-                if (nodeIndex in workingNodes.indices) {
-                    workingNodes[nodeIndex] = workingNodes[nodeIndex].copy(hotkeyCode = code, hotkeyLabel = label)
+                if (captured) return
+                captured = true
+                app.container.inputBridge.setNextInputCaptureListener(null)
+                serviceScope.launch {
+                    if (nodeIndex in workingNodes.indices) {
+                        workingNodes[nodeIndex] = workingNodes[nodeIndex].copy(hotkeyCode = code, hotkeyLabel = label)
+                    }
+                    modalLayer.removeAllViews()
+                    onDone()
                 }
-                modalLayer.removeAllViews()
-                onDone()
             }
 
-            // Capture physical keyboard input immediately
+            // Live evdev capture (catches physical keyboard, mouse clicks, scroll, AND mouse movement!)
+            app.container.inputBridge.setNextInputCaptureListener { code, label ->
+                bindAndClose(code, label)
+            }
+
+            // Direct View listeners fallback
             card.setOnKeyListener { _, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     bindAndClose(keyCode, KeyLabelMapper.labelForKeyCode(keyCode))
@@ -795,50 +763,64 @@ class KeymapOverlayService : Service() {
                 } else false
             }
 
-            // Quick mouse/key buttons row
-            val quickRow = HorizontalScrollView(this)
-            val qInner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val quicks = listOf(
-                KeyLabelMapper.CODE_MOUSE_LEFT to "Mouse-L",
-                KeyLabelMapper.CODE_MOUSE_RIGHT to "Mouse-R",
-                KeyLabelMapper.CODE_MOUSE_MIDDLE to "Mouse-M",
-                KeyLabelMapper.CODE_SCROLL_UP to "Scroll-U",
-                KeyEvent.KEYCODE_SPACE to "Space",
-                KeyEvent.KEYCODE_C to "C",
-                KeyEvent.KEYCODE_R to "R",
-                KeyEvent.KEYCODE_Q to "Q",
-                KeyEvent.KEYCODE_E to "E",
-                KeyEvent.KEYCODE_F to "F"
-            )
-            quicks.forEach { (code, lbl) ->
-                val b = TextView(this).apply {
-                    text = lbl
-                    setTextColor(Color.WHITE)
-                    textSize = 11f
-                    gravity = Gravity.CENTER
-                    minimumHeight = dp(48f)
-                    setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(6f).toFloat()
-                        setColor(Color.parseColor("#FF253070"))
-                        setStroke(dp(1f), Color.parseColor("#FF5B6BFF"))
+            var moveAccum = 0f
+            var lastX: Float? = null
+            var lastY: Float? = null
+            card.setOnGenericMotionListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_SCROLL -> {
+                        val v = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                        if (v > 0f) {
+                            bindAndClose(KeyLabelMapper.CODE_SCROLL_UP, "Scroll-U")
+                            true
+                        } else if (v < 0f) {
+                            bindAndClose(KeyLabelMapper.CODE_SCROLL_DOWN, "Scroll-D")
+                            true
+                        } else false
                     }
-                    setOnClickListener { bindAndClose(code, lbl) }
+                    MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE -> {
+                        val lx = lastX
+                        val ly = lastY
+                        if (lx != null && ly != null) {
+                            moveAccum += abs(event.x - lx) + abs(event.y - ly)
+                            if (moveAccum >= 18f) {
+                                bindAndClose(KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move")
+                                return@setOnGenericMotionListener true
+                            }
+                        }
+                        lastX = event.x
+                        lastY = event.y
+                        true
+                    }
+                    MotionEvent.ACTION_BUTTON_PRESS -> {
+                        KeyLabelMapper.codeFromMouseButton(event.actionButton)?.let {
+                            bindAndClose(it, KeyLabelMapper.labelForKeyCode(it))
+                            return@setOnGenericMotionListener true
+                        }
+                        false
+                    }
+                    else -> false
                 }
-                val blp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                blp.rightMargin = dp(6f)
-                qInner.addView(b, blp)
             }
-            quickRow.addView(qInner)
-            card.addView(quickRow)
 
             val cancel = TextView(this).apply {
-                text = "Skip / Done"
-                setTextColor(Color.parseColor("#FFCBD5E1"))
-                textSize = 12f
+                text = "Cancel"
+                setTextColor(Color.WHITE)
+                textSize = 13f
                 gravity = Gravity.CENTER
+                minimumWidth = dp(120f)
                 minimumHeight = dp(48f)
-                setOnClickListener { modalLayer.removeAllViews(); onDone() }
+                setPadding(dp(16f), dp(8f), dp(16f), dp(8f))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(8f).toFloat()
+                    setColor(Color.parseColor("#FF253070"))
+                }
+                setOnClickListener {
+                    captured = true
+                    app.container.inputBridge.setNextInputCaptureListener(null)
+                    modalLayer.removeAllViews()
+                    onDone()
+                }
             }
             card.addView(cancel)
 
@@ -939,8 +921,9 @@ class KeymapOverlayService : Service() {
         }
 
         fun rebuildNodes() {
-            val w = canvasLayer.width.coerceAtLeast(resources.displayMetrics.widthPixels)
-            val h = canvasLayer.height.coerceAtLeast(resources.displayMetrics.heightPixels)
+            val (rw, rh) = realScreenSize()
+            val w = canvasLayer.width.coerceAtLeast(rw)
+            val h = canvasLayer.height.coerceAtLeast(rh)
             canvasLayer.removeAllViews()
             workingNodes.forEachIndexed { idx, node ->
                 val nodeView = createKeyNodeView(node, interactive = true)
@@ -948,6 +931,25 @@ class KeymapOverlayService : Service() {
                 val lp = FrameLayout.LayoutParams(sizePx, sizePx)
                 lp.leftMargin = (node.xRatio * w - sizePx / 2f).toInt().coerceIn(0, (w - sizePx).coerceAtLeast(0))
                 lp.topMargin = (node.yRatio * h - sizePx / 2f).toInt().coerceIn(0, (h - sizePx).coerceAtLeast(0))
+
+                // Attached diagonal Resize Arrow Handle (⤢) on bottom-right corner of EVERY button
+                val handleSizePx = dp(26f)
+                val resizeHandle = TextView(this).apply {
+                    text = "⤢"
+                    setTextColor(Color.parseColor("#FF0B0F29"))
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    contentDescription = "Resize ${node.label}"
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor("#FF38BDF8"))
+                        setStroke(dp(1.5f), Color.parseColor("#FF0B0F29"))
+                    }
+                }
+                val hlp = FrameLayout.LayoutParams(handleSizePx, handleSizePx)
+                hlp.leftMargin = (lp.leftMargin + sizePx - handleSizePx * 0.65f).toInt().coerceIn(0, (w - handleSizePx).coerceAtLeast(0))
+                hlp.topMargin = (lp.topMargin + sizePx - handleSizePx * 0.65f).toInt().coerceIn(0, (h - handleSizePx).coerceAtLeast(0))
 
                 var downX = 0f
                 var downY = 0f
@@ -957,6 +959,7 @@ class KeymapOverlayService : Service() {
 
                 nodeView.setOnTouchListener { v, event ->
                     val currentLp = v.layoutParams as FrameLayout.LayoutParams
+                    val curSize = currentLp.width
                     when (event.action) {
                         MotionEvent.ACTION_DOWN -> {
                             downX = event.rawX
@@ -970,15 +973,19 @@ class KeymapOverlayService : Service() {
                             val dx = event.rawX - downX
                             val dy = event.rawY - downY
                             if (abs(dx) > 6 || abs(dy) > 6) dragged = true
-                            currentLp.leftMargin = (startLeft + dx).toInt().coerceIn(0, (w - sizePx).coerceAtLeast(0))
-                            currentLp.topMargin = (startTop + dy).toInt().coerceIn(0, (h - sizePx).coerceAtLeast(0))
+                            currentLp.leftMargin = (startLeft + dx).toInt().coerceIn(0, (w - curSize).coerceAtLeast(0))
+                            currentLp.topMargin = (startTop + dy).toInt().coerceIn(0, (h - curSize).coerceAtLeast(0))
                             v.layoutParams = currentLp
+                            val curHlp = resizeHandle.layoutParams as FrameLayout.LayoutParams
+                            curHlp.leftMargin = (currentLp.leftMargin + curSize - handleSizePx * 0.65f).toInt().coerceIn(0, (w - handleSizePx).coerceAtLeast(0))
+                            curHlp.topMargin = (currentLp.topMargin + curSize - handleSizePx * 0.65f).toInt().coerceIn(0, (h - handleSizePx).coerceAtLeast(0))
+                            resizeHandle.layoutParams = curHlp
                             true
                         }
                         MotionEvent.ACTION_UP -> {
                             if (dragged) {
-                                val nx = ((currentLp.leftMargin + sizePx / 2f) / w).coerceIn(0.03f, 0.97f)
-                                val ny = ((currentLp.topMargin + sizePx / 2f) / h).coerceIn(0.05f, 0.95f)
+                                val nx = ((currentLp.leftMargin + curSize / 2f) / w).coerceIn(0.03f, 0.97f)
+                                val ny = ((currentLp.topMargin + curSize / 2f) / h).coerceIn(0.05f, 0.95f)
                                 workingNodes[idx] = workingNodes[idx].copy(xRatio = nx, yRatio = ny)
                             } else {
                                 showNodeSettingsSheet(idx) { rebuildNodes() }
@@ -988,7 +995,44 @@ class KeymapOverlayService : Service() {
                         else -> false
                     }
                 }
+
+                var rDownX = 0f
+                var rDownY = 0f
+                var startRadiusDp = node.radiusDp
+                resizeHandle.setOnTouchListener { _, event ->
+                    when (event.action) {
+                        MotionEvent.ACTION_DOWN -> {
+                            rDownX = event.rawX
+                            rDownY = event.rawY
+                            startRadiusDp = workingNodes[idx].radiusDp
+                            true
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            val deltaPx = ((event.rawX - rDownX) + (event.rawY - rDownY)) * 0.5f
+                            val deltaDp = deltaPx / resources.displayMetrics.density
+                            val newRadiusDp = (startRadiusDp + deltaDp).coerceIn(18f, 76f)
+                            workingNodes[idx] = workingNodes[idx].copy(radiusDp = newRadiusDp)
+                            val newSizePx = dp(newRadiusDp * 2f)
+                            val nLp = nodeView.layoutParams as FrameLayout.LayoutParams
+                            val cx = workingNodes[idx].xRatio * w
+                            val cy = workingNodes[idx].yRatio * h
+                            nLp.width = newSizePx
+                            nLp.height = newSizePx
+                            nLp.leftMargin = (cx - newSizePx / 2f).toInt().coerceIn(0, (w - newSizePx).coerceAtLeast(0))
+                            nLp.topMargin = (cy - newSizePx / 2f).toInt().coerceIn(0, (h - newSizePx).coerceAtLeast(0))
+                            nodeView.layoutParams = nLp
+                            val curHlp = resizeHandle.layoutParams as FrameLayout.LayoutParams
+                            curHlp.leftMargin = (nLp.leftMargin + newSizePx - handleSizePx * 0.65f).toInt().coerceIn(0, (w - handleSizePx).coerceAtLeast(0))
+                            curHlp.topMargin = (nLp.topMargin + newSizePx - handleSizePx * 0.65f).toInt().coerceIn(0, (h - handleSizePx).coerceAtLeast(0))
+                            resizeHandle.layoutParams = curHlp
+                            true
+                        }
+                        else -> true
+                    }
+                }
+
                 canvasLayer.addView(nodeView, lp)
+                canvasLayer.addView(resizeHandle, hlp)
             }
         }
 

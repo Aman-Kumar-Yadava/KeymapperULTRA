@@ -6,10 +6,21 @@ object EvdevKeyMap {
     private val nameToKeyCode: Map<String, Int> = mapOf(
         // Mouse buttons
         "BTN_LEFT" to KeyLabelMapper.CODE_MOUSE_LEFT,
+        "BTN_MOUSE" to KeyLabelMapper.CODE_MOUSE_LEFT,
         "BTN_RIGHT" to KeyLabelMapper.CODE_MOUSE_RIGHT,
         "BTN_MIDDLE" to KeyLabelMapper.CODE_MOUSE_MIDDLE,
         "BTN_SIDE" to KeyLabelMapper.CODE_MOUSE_SIDE_1,
         "BTN_EXTRA" to KeyLabelMapper.CODE_MOUSE_SIDE_2,
+        "KEY_MINUS" to KeyEvent.KEYCODE_MINUS,
+        "KEY_EQUAL" to KeyEvent.KEYCODE_EQUALS,
+        "KEY_LEFTBRACE" to KeyEvent.KEYCODE_LEFT_BRACKET,
+        "KEY_RIGHTBRACE" to KeyEvent.KEYCODE_RIGHT_BRACKET,
+        "KEY_SEMICOLON" to KeyEvent.KEYCODE_SEMICOLON,
+        "KEY_APOSTROPHE" to KeyEvent.KEYCODE_APOSTROPHE,
+        "KEY_COMMA" to KeyEvent.KEYCODE_COMMA,
+        "KEY_DOT" to KeyEvent.KEYCODE_PERIOD,
+        "KEY_SLASH" to KeyEvent.KEYCODE_SLASH,
+        "KEY_BACKSLASH" to KeyEvent.KEYCODE_BACKSLASH,
         // Letters
         "KEY_A" to KeyEvent.KEYCODE_A,
         "KEY_B" to KeyEvent.KEYCODE_B,

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.ControlCamera
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Swipe
@@ -50,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -108,6 +110,7 @@ fun KeymapEditorScreen(
     onOpenNodeSettings: (Int) -> Unit,
     onCloseNodeSettings: () -> Unit,
     onMoveNode: (Int, Float, Float) -> Unit,
+    onResizeNode: (Int, Float) -> Unit,
     onUpdateNode: (Int, (KeyNode) -> KeyNode) -> Unit,
     onDeleteNode: (Int) -> Unit,
     onOpenAddDialog: () -> Unit,
@@ -281,6 +284,51 @@ fun KeymapEditorScreen(
                         }
                         .testTag("editor_node_$index")
                 )
+
+                // Attached Resize Arrow Handle on EVERY button node (drag to resize)
+                if (!state.isTestMode) {
+                    val handleVisualPx = with(density) { 26.dp.toPx() }
+                    val handleTouchPx = with(density) { 48.dp.toPx() }
+                    val resizeOffsetX = (posX + diameterPx - handleVisualPx * 0.55f - (handleTouchPx - handleVisualPx) / 2f).roundToInt()
+                    val resizeOffsetY = (posY + diameterPx - handleVisualPx * 0.55f - (handleTouchPx - handleVisualPx) / 2f).roundToInt()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .offset { IntOffset(resizeOffsetX, resizeOffsetY) }
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .pointerInput(index, node.radiusDp) {
+                                detectDragGestures(
+                                    onDragStart = { onSelectNode(index) },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val deltaDp = with(density) {
+                                            ((dragAmount.x + dragAmount.y) * 0.5f).toDp().value
+                                        }
+                                        onResizeNode(index, (node.radiusDp + deltaDp).coerceIn(18f, 76f))
+                                    }
+                                )
+                            }
+                            .testTag("editor_node_resize_$index")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = KfCyanAccent,
+                            border = BorderStroke(1.5.dp, KfMidnight),
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInFull,
+                                    contentDescription = "Resize ${node.label}",
+                                    tint = KfMidnight,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 // Dedicated Settings Gear Icon (48dp target) right next to the selected node!
                 if (isSelected && !state.isTestMode && !state.isConfigPanelOpen) {
