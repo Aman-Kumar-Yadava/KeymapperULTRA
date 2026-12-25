@@ -86,6 +86,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.ComponentType
+import com.example.data.model.InputBridgeDiagnostics
 import com.example.data.model.KeyNode
 import com.example.data.model.NodeColorTag
 import com.example.data.model.TouchBehaviorType
@@ -124,7 +125,8 @@ fun KeymapEditorScreen(
     onShare: () -> Unit,
     onImportJson: (String) -> Unit,
     onExit: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    diagnostics: InputBridgeDiagnostics? = null
 ) {
     BackHandler {
         when {
@@ -472,6 +474,7 @@ fun KeymapEditorScreen(
                         onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
                         onDelete = { onDeleteNode(state.selectedNodeIndex) },
                         onClose = onCloseNodeSettings,
+                        diagnostics = diagnostics,
                         modifier = Modifier
                             .fillMaxWidth(0.46f)
                             .fillMaxHeight()
@@ -491,6 +494,7 @@ fun KeymapEditorScreen(
                         onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
                         onDelete = { onDeleteNode(state.selectedNodeIndex) },
                         onClose = onCloseNodeSettings,
+                        diagnostics = diagnostics,
                         modifier = Modifier
                             .fillMaxWidth()
                             .fillMaxHeight(0.60f)

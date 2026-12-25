@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -42,12 +46,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppPreferences
+import com.example.data.model.CustomCursorStyle
 import com.example.data.model.EnginePreference
 import com.example.data.model.InputBridgeDiagnostics
+import com.example.data.model.SystemCursorState
 import com.example.data.model.SystemStatusSnapshot
 import com.example.ui.components.EngineStatusPill
 import com.example.ui.screens.editor.HotkeyCaptureDialog
@@ -82,6 +95,13 @@ fun SettingsScreen(
     onSetHidePointerInViewMode: (Boolean) -> Unit,
     onSetMouseModeToggleHotkey: (Int, String) -> Unit,
     onSetEnableEvdevCapture: (Boolean) -> Unit,
+    onSetCustomCursorEnabled: (Boolean) -> Unit = {},
+    onSetCustomCursorStyle: (CustomCursorStyle) -> Unit = {},
+    onSetCustomCursorSize: (Float) -> Unit = {},
+    onSetCustomCursorColor: (String) -> Unit = {},
+    onSetPreventDuplicateCursors: (Boolean) -> Unit = {},
+    onSetCustomCursorSpeed: (Float) -> Unit = {},
+    onSetCustomCursorStartPosition: (Float, Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var capturingModeHotkey by remember { mutableStateOf(false) }
@@ -193,7 +213,12 @@ fun SettingsScreen(
                                 color = KfTextPrimary
                             )
                             Text(
-                                text = diagnostics.grabWarning ?: diagnostics.lastError ?: diagnostics.lastRawEvent,
+                                text = "OS Cursor: ${diagnostics.systemCursorState.label} • Custom: ${if (diagnostics.customCursorVisible) "Visible" else "Hidden"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (diagnostics.systemCursorState.isHiddenConfirmed) KfEmeraldConnected else KfAmberWarning
+                            )
+                            Text(
+                                text = diagnostics.cursorStatusMessage ?: diagnostics.grabWarning ?: diagnostics.lastError ?: diagnostics.lastRawEvent,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = KfTextSecondary
                             )
@@ -201,6 +226,21 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // Custom Gaming Mouse Cursor Card
+        item {
+            CustomCursorSettingsCard(
+                preferences = preferences,
+                diagnostics = diagnostics,
+                onSetCustomCursorEnabled = onSetCustomCursorEnabled,
+                onSetCustomCursorStyle = onSetCustomCursorStyle,
+                onSetCustomCursorSize = onSetCustomCursorSize,
+                onSetCustomCursorColor = onSetCustomCursorColor,
+                onSetPreventDuplicateCursors = onSetPreventDuplicateCursors,
+                onSetCustomCursorSpeed = onSetCustomCursorSpeed,
+                onSetCustomCursorStartPosition = onSetCustomCursorStartPosition
+            )
         }
 
         // Engine Diagnostics Card
@@ -394,3 +434,267 @@ private fun SettingsToggleRow(
         )
     }
 }
+
+private val cursorColorPresets = listOf("#38BDF8", "#FFFFFF", "#10B981", "#F59E0B", "#D946EF")
+
+@Composable
+private fun CustomCursorSettingsCard(
+    preferences: AppPreferences,
+    diagnostics: InputBridgeDiagnostics,
+    onSetCustomCursorEnabled: (Boolean) -> Unit,
+    onSetCustomCursorStyle: (CustomCursorStyle) -> Unit,
+    onSetCustomCursorSize: (Float) -> Unit,
+    onSetCustomCursorColor: (String) -> Unit,
+    onSetPreventDuplicateCursors: (Boolean) -> Unit,
+    onSetCustomCursorSpeed: (Float) -> Unit,
+    onSetCustomCursorStartPosition: (Float, Float) -> Unit
+) {
+    val accent = remember(preferences.customCursorColorHex) {
+        runCatching { Color(android.graphics.Color.parseColor(preferences.customCursorColorHex)) }
+            .getOrDefault(KfCyanAccent)
+    }
+    Column {
+        Text(
+            text = "CUSTOM GAMING CURSOR",
+            style = MaterialTheme.typography.labelLarge,
+            color = KfCyanAccent
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Surface(
+            color = KfPanelSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, KfCyanAccent.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        color = KfMidnight,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, KfOutlineSubtle),
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            CursorStylePreview(
+                                style = preferences.customCursorStyle,
+                                color = accent,
+                                modifier = Modifier.size(preferences.customCursorSizeDp.dp.coerceIn(22.dp, 48.dp))
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App-Controlled Cursor",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = KfTextPrimary
+                        )
+                        val state = diagnostics.systemCursorState
+                        val statusColor = when (state) {
+                            SystemCursorState.HIDDEN_PRIVILEGED -> KfEmeraldConnected
+                            SystemCursorState.HIDE_BLOCKED, SystemCursorState.UNAVAILABLE -> KfAmberWarning
+                            SystemCursorState.VISIBLE -> KfTextSecondary
+                        }
+                        Text(
+                            text = state.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Shown in Cursor & Mouse Pick modes; always hidden in FPS View Mode.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = KfTextSecondary
+                        )
+                    }
+                }
+
+                SettingsToggleRow(
+                    title = "Enable Custom Gaming Cursor",
+                    subtitle = "Draws KeyForge's cursor following raw mouse movement",
+                    checked = preferences.customCursorEnabled,
+                    onCheckedChange = onSetCustomCursorEnabled
+                )
+                SettingsToggleRow(
+                    title = "Prevent Duplicate Cursors",
+                    subtitle = "Hides custom cursor unless the OS cursor is confirmed hidden. Turn off to preview both.",
+                    checked = preferences.preventDuplicateCursors,
+                    onCheckedChange = onSetPreventDuplicateCursors
+                )
+
+                Text("Cursor Appearance", style = MaterialTheme.typography.labelMedium, color = KfTextPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    CustomCursorStyle.entries.forEach { style ->
+                        val selected = preferences.customCursorStyle == style
+                        Surface(
+                            onClick = { onSetCustomCursorStyle(style) },
+                            color = if (selected) KfIndigoPrimary else KfPanelElevated,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, if (selected) KfCyanAccent else KfOutlineSubtle),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("cursor_style_${style.name}")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 2.dp)) {
+                                Text(
+                                    text = style.label.substringAfter(' '),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = KfTextPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Color", style = MaterialTheme.typography.labelMedium, color = KfTextPrimary)
+                    Spacer(modifier = Modifier.weight(1f))
+                    cursorColorPresets.forEach { hex ->
+                        val swatchColor = remember(hex) { Color(android.graphics.Color.parseColor(hex)) }
+                        val selected = preferences.customCursorColorHex.equals(hex, ignoreCase = true)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clickable { onSetCustomCursorColor(hex) }
+                                .testTag("cursor_color_$hex")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) Color.White else KfOutlineSubtle,
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                Column {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cursor Size", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+                        Text("${preferences.customCursorSizeDp.roundToInt()} dp", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
+                    }
+                    Slider(
+                        value = preferences.customCursorSizeDp,
+                        onValueChange = onSetCustomCursorSize,
+                        valueRange = 18f..48f,
+                        colors = SliderDefaults.colors(thumbColor = KfTextPrimary, activeTrackColor = KfCyanAccent)
+                    )
+                }
+
+                Column {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Cursor Speed", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+                        Text("${((preferences.customCursorSpeed * 100).roundToInt() / 100f)}x", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
+                    }
+                    Slider(
+                        value = preferences.customCursorSpeed,
+                        onValueChange = onSetCustomCursorSpeed,
+                        valueRange = 0.4f..2.5f,
+                        colors = SliderDefaults.colors(thumbColor = KfTextPrimary, activeTrackColor = KfCyanAccent)
+                    )
+                }
+
+                Column {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Customized Restore X / Y", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+                        Text(
+                            "${(preferences.customCursorStartXRatio * 100).roundToInt()}% / ${(preferences.customCursorStartYRatio * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = KfCyanAccent
+                        )
+                    }
+                    Slider(
+                        value = preferences.customCursorStartXRatio,
+                        onValueChange = { onSetCustomCursorStartPosition(it, preferences.customCursorStartYRatio) },
+                        valueRange = 0.1f..0.9f,
+                        colors = SliderDefaults.colors(thumbColor = KfTextPrimary, activeTrackColor = KfCyanAccent)
+                    )
+                    Slider(
+                        value = preferences.customCursorStartYRatio,
+                        onValueChange = { onSetCustomCursorStartPosition(preferences.customCursorStartXRatio, it) },
+                        valueRange = 0.1f..0.9f,
+                        colors = SliderDefaults.colors(thumbColor = KfTextPrimary, activeTrackColor = KfCyanAccent)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CursorStylePreview(
+    style: CustomCursorStyle,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val outline = Color(0xE60B0F29)
+        when (style) {
+            CustomCursorStyle.ARROW -> {
+                val p = Path().apply {
+                    moveTo(w * 0.14f, h * 0.10f)
+                    lineTo(w * 0.14f, h * 0.86f)
+                    lineTo(w * 0.36f, h * 0.66f)
+                    lineTo(w * 0.54f, h * 0.92f)
+                    lineTo(w * 0.66f, h * 0.86f)
+                    lineTo(w * 0.48f, h * 0.60f)
+                    lineTo(w * 0.80f, h * 0.56f)
+                    close()
+                }
+                drawPath(p, color)
+                drawPath(p, outline, style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            CustomCursorStyle.GAMING_CHEVRON -> {
+                val p = Path().apply {
+                    moveTo(w * 0.14f, h * 0.10f)
+                    lineTo(w * 0.86f, h * 0.44f)
+                    lineTo(w * 0.48f, h * 0.52f)
+                    lineTo(w * 0.40f, h * 0.88f)
+                    close()
+                }
+                drawPath(p, color)
+                drawPath(p, outline, style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            CustomCursorStyle.CROSSHAIR_DOT -> {
+                val arm = w * 0.42f
+                val gap = w * 0.14f
+                drawLine(color, Offset(cx - arm, cy), Offset(cx - gap, cy), strokeWidth = 3f, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx + gap, cy), Offset(cx + arm, cy), strokeWidth = 3f, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx, cy - arm), Offset(cx, cy - gap), strokeWidth = 3f, cap = StrokeCap.Round)
+                drawLine(color, Offset(cx, cy + gap), Offset(cx, cy + arm), strokeWidth = 3f, cap = StrokeCap.Round)
+                drawCircle(color, radius = w * 0.10f, center = Offset(cx, cy))
+                drawCircle(Color.White, radius = w * 0.045f, center = Offset(cx, cy))
+            }
+            CustomCursorStyle.RING -> {
+                drawCircle(outline, radius = w * 0.36f, center = Offset(cx, cy), style = Stroke(width = 5f))
+                drawCircle(color, radius = w * 0.36f, center = Offset(cx, cy), style = Stroke(width = 2.8f))
+                drawCircle(color, radius = w * 0.09f, center = Offset(cx, cy))
+                drawCircle(Color.White, radius = w * 0.04f, center = Offset(cx, cy))
+            }
+        }
+    }
+}
+

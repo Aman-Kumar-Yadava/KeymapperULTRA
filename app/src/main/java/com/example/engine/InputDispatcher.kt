@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.data.model.ActiveEngineState
 import com.example.data.model.MacroStep
+import com.example.data.model.SystemCursorState
 import com.example.data.model.TouchRippleEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,8 @@ interface TouchInjectionSink {
 private class DaemonTouchInjectionSink(
     private val privilegeManager: PrivilegeManager,
     private val appApkPath: String,
-    private val onDaemonError: (String) -> Unit
+    private val onDaemonError: (String) -> Unit,
+    private val onCursorState: (SystemCursorState, String?) -> Unit
 ) : TouchInjectionSink {
 
     private var serverProcess: Process? = null
@@ -120,8 +122,21 @@ private class DaemonTouchInjectionSink(
             runCatching {
                 while (isReady && !Thread.currentThread().isInterrupted) {
                     val line = reader.readLine() ?: break
-                    if (line.startsWith("ERR:")) {
-                        onDaemonError("Injector reported: $line")
+                    when {
+                        line.startsWith("ERR:") -> {
+                            onDaemonError("Injector reported: $line")
+                        }
+                        line.startsWith("CURSOR:HIDDEN:") -> {
+                            val method = line.removePrefix("CURSOR:HIDDEN:")
+                            onCursorState(SystemCursorState.HIDDEN_PRIVILEGED, "OS cursor hidden via $method.")
+                        }
+                        line.startsWith("CURSOR:BLOCKED:") -> {
+                            val reason = line.removePrefix("CURSOR:BLOCKED:")
+                            onCursorState(SystemCursorState.HIDE_BLOCKED, "OS cursor hide blocked ($reason).")
+                        }
+                        line.startsWith("CURSOR:VISIBLE") -> {
+                            onCursorState(SystemCursorState.VISIBLE, "OS cursor restored.")
+                        }
                     }
                 }
             }
@@ -214,12 +229,18 @@ class InputDispatcher(
     @Volatile
     private var onErrorListener: ((String) -> Unit)? = null
 
+    @Volatile
+    private var onCursorStateListener: ((SystemCursorState, String?) -> Unit)? = null
+
     private val sink: TouchInjectionSink = customSink ?: DaemonTouchInjectionSink(
         privilegeManager = privilegeManager,
         appApkPath = appApkPath,
         onDaemonError = { msg ->
             lastErrorMessage = msg
             onErrorListener?.invoke(msg)
+        },
+        onCursorState = { state, msg ->
+            onCursorStateListener?.invoke(state, msg)
         }
     )
 
@@ -245,6 +266,21 @@ class InputDispatcher(
 
     fun setErrorListener(listener: ((String) -> Unit)?) {
         onErrorListener = listener
+    }
+
+    fun setCursorStateListener(listener: ((SystemCursorState, String?) -> Unit)?) {
+        onCursorStateListener = listener
+    }
+
+    fun setSystemCursorHidden(hidden: Boolean): Boolean {
+        if (!sink.isReady) {
+            onCursorStateListener?.invoke(
+                SystemCursorState.UNAVAILABLE,
+                "Privileged injector offline — system cursor visibility unchanged."
+            )
+            return false
+        }
+        return sendRaw(if (hidden) "PI 0" else "PI 1")
     }
 
     @Synchronized

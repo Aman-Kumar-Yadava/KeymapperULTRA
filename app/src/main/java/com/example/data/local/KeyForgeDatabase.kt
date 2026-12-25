@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         KeymapProfileEntity::class,
         KeyNodeEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class KeyForgeDatabase : RoomDatabase() {
@@ -41,6 +41,12 @@ abstract class KeyForgeDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN configJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         @Volatile
         private var INSTANCE: KeyForgeDatabase? = null
 
@@ -51,7 +57,7 @@ abstract class KeyForgeDatabase : RoomDatabase() {
                     KeyForgeDatabase::class.java,
                     "keyforge_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

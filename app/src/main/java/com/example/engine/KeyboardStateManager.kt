@@ -39,9 +39,46 @@ class KeyboardStateManager {
     private val latchedToggleNodes = HashSet<String>()
     private var synDroppedCount = 0
 
+    private var keyUpCode: Int = KeyEvent.KEYCODE_W
+    private var keyLeftCode: Int = KeyEvent.KEYCODE_A
+    private var keyDownCode: Int = KeyEvent.KEYCODE_S
+    private var keyRightCode: Int = KeyEvent.KEYCODE_D
+    private var diagonalScale: Float = 1.0f
+    private var deadZone: Float = 0.0f
+    private var responseCurve: Float = 1.0f
+    private var normalizeDiagonals: Boolean = true
+    private var invertHorizontal: Boolean = false
+    private var invertVertical: Boolean = false
+
+    fun configureMovement(config: com.example.data.model.MovementConfig?) = synchronized(lock) {
+        if (config == null) {
+            keyUpCode = KeyEvent.KEYCODE_W
+            keyLeftCode = KeyEvent.KEYCODE_A
+            keyDownCode = KeyEvent.KEYCODE_S
+            keyRightCode = KeyEvent.KEYCODE_D
+            diagonalScale = 1.0f
+            deadZone = 0.0f
+            responseCurve = 1.0f
+            normalizeDiagonals = true
+            invertHorizontal = false
+            invertVertical = false
+        } else {
+            keyUpCode = config.keyUpCode
+            keyLeftCode = config.keyLeftCode
+            keyDownCode = config.keyDownCode
+            keyRightCode = config.keyRightCode
+            diagonalScale = config.diagonalScale.coerceIn(0.5f, 1.4f)
+            deadZone = config.deadZone.coerceIn(0.0f, 0.45f)
+            responseCurve = config.responseCurve.coerceIn(0.5f, 2.5f)
+            normalizeDiagonals = config.normalizeDiagonals
+            invertHorizontal = config.invertHorizontal
+            invertVertical = config.invertVertical
+        }
+    }
+
     fun isWasdKey(code: Int): Boolean =
-        code == KeyEvent.KEYCODE_W || code == KeyEvent.KEYCODE_A ||
-            code == KeyEvent.KEYCODE_S || code == KeyEvent.KEYCODE_D ||
+        code == keyUpCode || code == keyDownCode ||
+            code == keyLeftCode || code == keyRightCode ||
             code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
             code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
 
@@ -148,19 +185,40 @@ class KeyboardStateManager {
     private fun computeJoystickVectorLocked(): JoystickVector {
         var vx = 0f
         var vy = 0f
-        if (heldKeys.contains(KeyEvent.KEYCODE_W) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_UP)) vy -= 1f
-        if (heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_DOWN)) vy += 1f
-        if (heldKeys.contains(KeyEvent.KEYCODE_A) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_LEFT)) vx -= 1f
-        if (heldKeys.contains(KeyEvent.KEYCODE_D) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_RIGHT)) vx += 1f
+        if (heldKeys.contains(keyUpCode) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_UP)) vy -= 1f
+        if (heldKeys.contains(keyDownCode) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_DOWN)) vy += 1f
+        if (heldKeys.contains(keyLeftCode) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_LEFT)) vx -= 1f
+        if (heldKeys.contains(keyRightCode) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_RIGHT)) vx += 1f
 
         if (vx == 0f && vy == 0f) {
             return JoystickVector(active = false, unitX = 0f, unitY = 0f)
         }
-        val mag = sqrt(vx * vx + vy * vy)
+        if (invertHorizontal) vx = -vx
+        if (invertVertical) vy = -vy
+
+        val isDiagonal = vx != 0f && vy != 0f
+        if (normalizeDiagonals) {
+            val mag = sqrt(vx * vx + vy * vy)
+            vx /= mag
+            vy /= mag
+        }
+        if (isDiagonal) {
+            vx *= diagonalScale
+            vy *= diagonalScale
+        }
+        val rawMag = sqrt(vx * vx + vy * vy)
+        if (rawMag <= deadZone) {
+            return JoystickVector(active = false, unitX = 0f, unitY = 0f)
+        }
+        val scaledMag = Math.pow(
+            rawMag.coerceIn(0f, 1.4f).toDouble(),
+            responseCurve.toDouble()
+        ).toFloat()
+        val factor = if (rawMag > 0.0001f) scaledMag / rawMag else 0f
         return JoystickVector(
             active = true,
-            unitX = vx / mag,
-            unitY = vy / mag
+            unitX = vx * factor,
+            unitY = vy * factor
         )
     }
 }

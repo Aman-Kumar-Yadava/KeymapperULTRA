@@ -320,7 +320,8 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                             onImportJson = { json ->
                                 vm.importProfileJson(json, editorState.gamePackageName)
                             },
-                            onExit = { navController.popBackStack() }
+                            onExit = { navController.popBackStack() },
+                            diagnostics = diagnostics
                         )
                     }
 
@@ -362,7 +363,14 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                             onSetHighPolling = vm::setHighPolling,
                             onSetHidePointerInViewMode = vm::setHideMousePointerInViewMode,
                             onSetMouseModeToggleHotkey = vm::setMouseModeToggleHotkey,
-                            onSetEnableEvdevCapture = vm::setEnableEvdevCapture
+                            onSetEnableEvdevCapture = vm::setEnableEvdevCapture,
+                            onSetCustomCursorEnabled = vm::setCustomCursorEnabled,
+                            onSetCustomCursorStyle = vm::setCustomCursorStyle,
+                            onSetCustomCursorSize = vm::setCustomCursorSize,
+                            onSetCustomCursorColor = vm::setCustomCursorColor,
+                            onSetPreventDuplicateCursors = vm::setPreventDuplicateCursors,
+                            onSetCustomCursorSpeed = vm::setCustomCursorSpeed,
+                            onSetCustomCursorStartPosition = vm::setCustomCursorStartPosition
                         )
                     }
 

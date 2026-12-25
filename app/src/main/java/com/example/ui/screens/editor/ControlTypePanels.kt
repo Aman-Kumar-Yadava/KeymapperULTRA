@@ -1,0 +1,741 @@
+package com.example.ui.screens.editor
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AimScopeConfig
+import com.example.data.model.AimScopeMode
+import com.example.data.model.FpsViewConfig
+import com.example.data.model.HoldBehavior
+import com.example.data.model.HoldConfig
+import com.example.data.model.InputBridgeDiagnostics
+import com.example.data.model.MacroConfig
+import com.example.data.model.MouseDisplayPosition
+import com.example.data.model.MousePickActivation
+import com.example.data.model.MousePickConfig
+import com.example.data.model.MovementConfig
+import com.example.data.model.ReleaseBehavior
+import com.example.data.model.RepeatActivationMode
+import com.example.data.model.RepeatCancelBehavior
+import com.example.data.model.RepeatedTapConfig
+import com.example.data.model.SensitivitySwitchMode
+import com.example.data.model.SwipeConfig
+import com.example.data.model.TapConfig
+import com.example.data.model.TouchBehaviorType
+import com.example.ui.theme.KfAmberWarning
+import com.example.ui.theme.KfCyanAccent
+import com.example.ui.theme.KfEmeraldConnected
+import com.example.ui.theme.KfMidnight
+import com.example.ui.theme.KfTextPrimary
+import kotlin.math.roundToInt
+
+/**
+ * Dedicated WASD / Movement Joystick settings panel.
+ * Deliberately contains ZERO Tap / Hold / Loop Tap / Press Delay / Release Delay controls.
+ */
+@Composable
+fun MovementWasdSettingsPanel(
+    config: MovementConfig,
+    onChange: (MovementConfig) -> Unit,
+    onRequestCapture: (String) -> Unit,
+    onShowHelp: (String, String) -> Unit
+) {
+    ConfigSectionLabel("Movement Keys")
+    HotkeyBindRow("Move Forward (Up)", config.keyUpLabel, onModify = { onRequestCapture("wasd_up") }, testTag = "wasd_bind_up")
+    HotkeyBindRow("Move Left", config.keyLeftLabel, onModify = { onRequestCapture("wasd_left") }, testTag = "wasd_bind_left")
+    HotkeyBindRow("Move Backward (Down)", config.keyDownLabel, onModify = { onRequestCapture("wasd_down") }, testTag = "wasd_bind_down")
+    HotkeyBindRow("Move Right", config.keyRightLabel, onModify = { onRequestCapture("wasd_right") }, testTag = "wasd_bind_right")
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Joystick Geometry")
+
+    StepperSliderRow(
+        label = "Center X Position (%)",
+        value = config.centerXRatio * 100f,
+        range = 6f..45f,
+        displayText = "${(config.centerXRatio * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { v -> onChange(config.copy(centerXRatio = (v / 100f).coerceIn(0.06f, 0.45f))) }
+    )
+    StepperSliderRow(
+        label = "Center Y Position (%)",
+        value = config.centerYRatio * 100f,
+        range = 20f..90f,
+        displayText = "${(config.centerYRatio * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { v -> onChange(config.copy(centerYRatio = (v / 100f).coerceIn(0.20f, 0.90f))) }
+    )
+    StepperSliderRow(
+        label = "Joystick Radius (dp)",
+        value = config.radiusDp,
+        range = 24f..76f,
+        displayText = "${config.radiusDp.roundToInt()} dp",
+        step = 2f,
+        onChange = { v -> onChange(config.copy(radiusDp = v.coerceIn(24f, 76f))) }
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Vector Response & Calibration")
+
+    StepperSliderRow(
+        label = "Movement Sensitivity",
+        value = config.movementSensitivity,
+        range = 0.25f..2.0f,
+        displayText = String.format("%.2fx", config.movementSensitivity),
+        step = 0.05f,
+        onChange = { v -> onChange(config.copy(movementSensitivity = v.coerceIn(0.25f, 2.0f))) }
+    )
+    StepperSliderRow(
+        label = "Diagonal Movement Adjustment",
+        value = config.diagonalScale,
+        range = 0.50f..1.40f,
+        displayText = String.format("%.2fx", config.diagonalScale),
+        step = 0.05f,
+        onChange = { v -> onChange(config.copy(diagonalScale = v.coerceIn(0.50f, 1.40f))) }
+    )
+    StepperSliderRow(
+        label = "Dead Zone (%)",
+        value = config.deadZone * 100f,
+        range = 0f..45f,
+        displayText = "${(config.deadZone * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { v -> onChange(config.copy(deadZone = (v / 100f).coerceIn(0f, 0.45f))) }
+    )
+    StepperSliderRow(
+        label = "Movement Response Curve",
+        value = config.responseCurve,
+        range = 0.50f..2.50f,
+        displayText = String.format("%.2f", config.responseCurve),
+        step = 0.10f,
+        onChange = { v -> onChange(config.copy(responseCurve = v.coerceIn(0.50f, 2.50f))) }
+    )
+
+    ConfigSwitchRow(
+        label = "Normalize Diagonal Vectors",
+        checked = config.normalizeDiagonals,
+        onCheckedChange = { onChange(config.copy(normalizeDiagonals = it)) },
+        onHelp = {
+            onShowHelp(
+                "Normalize Diagonals",
+                "Keeps diagonal speed identical to straight movement instead of overshooting by 1.41x."
+            )
+        }
+    )
+    ConfigSwitchRow(
+        label = "Invert Horizontal (Left ↔ Right)",
+        checked = config.invertHorizontal,
+        onCheckedChange = { onChange(config.copy(invertHorizontal = it)) }
+    )
+    ConfigSwitchRow(
+        label = "Invert Vertical (Up ↔ Down)",
+        checked = config.invertVertical,
+        onCheckedChange = { onChange(config.copy(invertVertical = it)) }
+    )
+    ConfigSwitchRow(
+        label = "Show Joystick Visualization",
+        checked = config.showVisualization,
+        onCheckedChange = { onChange(config.copy(showVisualization = it)) }
+    )
+
+    if (config.showVisualization) {
+        Surface(
+            color = KfMidnight.copy(alpha = 0.5f),
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, KfCyanAccent.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.padding(12.dp)
+            ) {
+                Canvas(modifier = Modifier.size(84.dp)) {
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    val r = (size.minDimension / 2f) - 4f
+                    drawCircle(color = KfCyanAccent.copy(alpha = 0.14f), radius = r, center = c)
+                    drawCircle(color = KfCyanAccent.copy(alpha = 0.8f), radius = r, center = c, style = Stroke(2f))
+                    // Dead zone ring
+                    val dzR = r * config.deadZone.coerceIn(0f, 0.45f)
+                    if (dzR > 1f) {
+                        drawCircle(color = KfAmberWarning.copy(alpha = 0.45f), radius = dzR, center = c, style = Stroke(1.5f))
+                    }
+                    // Diagonal throw preview
+                    val diagLen = r * 0.7f * config.diagonalScale.coerceIn(0.5f, 1.4f)
+                    drawLine(KfEmeraldConnected, c, Offset(c.x + diagLen * 0.707f, c.y - diagLen * 0.707f), 2.5f)
+                    drawCircle(KfEmeraldConnected, 5f, Offset(c.x + diagLen * 0.707f, c.y - diagLen * 0.707f))
+                    drawCircle(Color.White, 4f, c)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Vector Preview", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
+                    Text("Center: ${(config.centerXRatio * 100).roundToInt()}%, ${(config.centerYRatio * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall, color = KfTextPrimary)
+                    Text("Keys: ${config.keyUpLabel}/${config.keyLeftLabel}/${config.keyDownLabel}/${config.keyRightLabel}", style = MaterialTheme.typography.bodySmall, color = KfTextPrimary)
+                    Text("Dead zone shown in amber; diagonal vector in green.", style = MaterialTheme.typography.labelSmall, color = KfTextPrimary.copy(alpha = 0.75f))
+                }
+            }
+        }
+    }
+
+    WhiteActionButton(
+        text = "Reset Joystick Position",
+        onClick = {
+            onChange(config.copy(centerXRatio = 0.16f, centerYRatio = 0.72f, radiusDp = 52f))
+        },
+        modifier = Modifier.fillMaxWidth(),
+        testTag = "wasd_reset_position_button"
+    )
+}
+
+/**
+ * Dedicated FPS View / Camera Look settings panel.
+ * Horizontal & Vertical sensitivity are strictly independent.
+ * Zero Tap / Hold / Loop Tap controls.
+ */
+@Composable
+fun FpsViewSettingsPanel(
+    config: FpsViewConfig,
+    diagnostics: InputBridgeDiagnostics?,
+    onChange: (FpsViewConfig) -> Unit,
+    onRequestCapture: (String) -> Unit,
+    onShowHelp: (String, String) -> Unit
+) {
+    val grabLabel = diagnostics?.grabStatus?.label ?: "Inactive"
+    val cursorStateLabel = diagnostics?.systemCursorState?.label ?: "System Cursor Visible"
+    val statusAccent = if (diagnostics?.systemCursorState?.isHiddenConfirmed == true) KfEmeraldConnected else KfAmberWarning
+    ConfigInfoCard(
+        title = "Pointer Capture & Cursor Status",
+        body = "Grab: $grabLabel\nOS Cursor: $cursorStateLabel\nCustom cursor auto-hides inside FPS View Mode.",
+        accent = statusAccent
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Camera Hotkeys & Cursor Mode")
+
+    HotkeyBindRow("View Activation Hotkey", config.switchMouseHotkey, onModify = { onRequestCapture("switchMouse") }, testTag = "fps_bind_toggle")
+    HotkeyBindRow(
+        "Reset View Hotkey",
+        config.resetViewHotkey,
+        onModify = { onRequestCapture("resetView") },
+        onClear = { onChange(config.copy(resetViewHotkey = "")) },
+        testTag = "fps_bind_reset"
+    )
+
+    ConfigSwitchRow(
+        label = "Hide Cursor in View Mode",
+        checked = config.hidePointerInViewMode,
+        onCheckedChange = { onChange(config.copy(hidePointerInViewMode = it)) },
+        onHelp = {
+            onShowHelp(
+                "Cursor Visibility",
+                "Requests privileged OS cursor suppression and hides KeyForge's custom cursor while FPS View Mode is active."
+            )
+        }
+    )
+
+    Text("Cursor Restore Position (Outside View Mode)", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = MouseDisplayPosition.entries.map { it to it.label },
+        selected = config.mouseDisplayPosition,
+        onSelect = { onChange(config.copy(mouseDisplayPosition = it)) }
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Independent Aim Sensitivity")
+
+    StepperSliderRow(
+        label = "Horizontal Sensitivity (X)",
+        value = config.sensitivityX.toFloat(),
+        range = 1f..1000f,
+        displayText = "${config.sensitivityX}",
+        step = 5f,
+        onChange = { v -> onChange(config.copy(sensitivityX = v.roundToInt().coerceIn(1, 1000))) },
+        testTag = "fps_sens_x_slider"
+    )
+    StepperSliderRow(
+        label = "Vertical Sensitivity (Y)",
+        value = config.sensitivityY.toFloat(),
+        range = 1f..1000f,
+        displayText = "${config.sensitivityY}",
+        step = 5f,
+        onChange = { v -> onChange(config.copy(sensitivityY = v.roundToInt().coerceIn(1, 1000))) },
+        testTag = "fps_sens_y_slider"
+    )
+    ConfigSwitchRow(
+        label = "Invert X-Axis (Horizontal)",
+        checked = config.invertX,
+        onCheckedChange = { onChange(config.copy(invertX = it)) }
+    )
+    ConfigSwitchRow(
+        label = "Invert Y-Axis (Vertical)",
+        checked = config.invertY,
+        onCheckedChange = { onChange(config.copy(invertY = it)) }
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Speed, Acceleration & Smoothing")
+
+    StepperSliderRow(
+        label = "Camera Movement Speed",
+        value = config.cameraSpeed,
+        range = 0.3f..2.5f,
+        displayText = String.format("%.2fx", config.cameraSpeed),
+        step = 0.05f,
+        onChange = { v -> onChange(config.copy(cameraSpeed = v.coerceIn(0.3f, 2.5f))) }
+    )
+    StepperSliderRow(
+        label = "Mouse Acceleration",
+        value = config.mouseAcceleration,
+        range = 0f..3.0f,
+        displayText = String.format("%.2f", config.mouseAcceleration),
+        step = 0.1f,
+        onChange = { v -> onChange(config.copy(mouseAcceleration = v.coerceIn(0f, 3.0f))) }
+    )
+    StepperSliderRow(
+        label = "Counter Acceleration (Heavy Flick Damping)",
+        value = config.counterAcceleration,
+        range = 0f..15f,
+        displayText = String.format("%.1f", config.counterAcceleration),
+        step = 0.5f,
+        onChange = { v -> onChange(config.copy(counterAcceleration = v.coerceIn(0f, 15f))) }
+    )
+    ConfigSwitchRow(
+        label = "Mouse Smoothing Curve",
+        checked = config.smoothAimCurve,
+        onCheckedChange = { onChange(config.copy(smoothAimCurve = it)) }
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Anchor & View Boundaries")
+
+    StepperSliderRow(
+        label = "Camera Anchor X (%)",
+        value = config.anchorXRatio * 100f,
+        range = 10f..92f,
+        displayText = "${(config.anchorXRatio * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { v -> onChange(config.copy(anchorXRatio = (v / 100f).coerceIn(0.10f, 0.92f))) }
+    )
+    StepperSliderRow(
+        label = "Camera Anchor Y (%)",
+        value = config.anchorYRatio * 100f,
+        range = 10f..90f,
+        displayText = "${(config.anchorYRatio * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { v -> onChange(config.copy(anchorYRatio = (v / 100f).coerceIn(0.10f, 0.90f))) }
+    )
+    ConfigSwitchRow(
+        label = "Edge Re-Anchoring (Prevent View Freeze)",
+        checked = config.preventViewFreeze,
+        onCheckedChange = { onChange(config.copy(preventViewFreeze = it)) }
+    )
+    ConfigSwitchRow(
+        label = "Only Release Finger At Edge",
+        checked = config.onlyReleaseAtEdge,
+        onCheckedChange = { onChange(config.copy(onlyReleaseAtEdge = it)) }
+    )
+    ConfigSwitchRow(
+        label = "Custom View Boundaries",
+        checked = config.customViewFrame,
+        onCheckedChange = { onChange(config.copy(customViewFrame = it)) }
+    )
+
+    if (config.customViewFrame) {
+        StepperSliderRow(
+            label = "Left Boundary (%)",
+            value = config.viewFrameLeft * 100f,
+            range = 10f..80f,
+            displayText = "${(config.viewFrameLeft * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onChange(config.copy(viewFrameLeft = (v / 100f).coerceIn(0.05f, config.viewFrameRight - 0.1f))) }
+        )
+        StepperSliderRow(
+            label = "Right Boundary (%)",
+            value = config.viewFrameRight * 100f,
+            range = 20f..98f,
+            displayText = "${(config.viewFrameRight * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onChange(config.copy(viewFrameRight = (v / 100f).coerceIn(config.viewFrameLeft + 0.1f, 0.98f))) }
+        )
+        StepperSliderRow(
+            label = "Top Boundary (%)",
+            value = config.viewFrameTop * 100f,
+            range = 5f..75f,
+            displayText = "${(config.viewFrameTop * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onChange(config.copy(viewFrameTop = (v / 100f).coerceIn(0.05f, config.viewFrameBottom - 0.1f))) }
+        )
+        StepperSliderRow(
+            label = "Bottom Boundary (%)",
+            value = config.viewFrameBottom * 100f,
+            range = 25f..98f,
+            displayText = "${(config.viewFrameBottom * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onChange(config.copy(viewFrameBottom = (v / 100f).coerceIn(config.viewFrameTop + 0.1f, 0.98f))) }
+        )
+    }
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Switched Aim Sensitivity")
+
+    HotkeyBindRow(
+        "Switch Sensitivity Hotkey",
+        config.switchSensitivityHotkey,
+        onModify = { onRequestCapture("switchSens") },
+        onClear = { onChange(config.copy(switchSensitivityHotkey = "")) }
+    )
+    ConfigSegmentedRow(
+        options = SensitivitySwitchMode.entries.map { it to it.label },
+        selected = config.switchSensitivityMode,
+        onSelect = { onChange(config.copy(switchSensitivityMode = it)) }
+    )
+    StepperSliderRow(
+        label = "Switched Horizontal (X)",
+        value = config.switchedSensitivityX.toFloat(),
+        range = 1f..1000f,
+        displayText = "${config.switchedSensitivityX}",
+        step = 5f,
+        onChange = { v -> onChange(config.copy(switchedSensitivityX = v.roundToInt().coerceIn(1, 1000))) }
+    )
+    StepperSliderRow(
+        label = "Switched Vertical (Y)",
+        value = config.switchedSensitivityY.toFloat(),
+        range = 1f..1000f,
+        displayText = "${config.switchedSensitivityY}",
+        step = 5f,
+        onChange = { v -> onChange(config.copy(switchedSensitivityY = v.roundToInt().coerceIn(1, 1000))) }
+    )
+}
+
+@Composable
+fun NormalTapSettingsPanel(
+    config: TapConfig,
+    onChange: (TapConfig) -> Unit,
+    onConvertToRepeatTap: () -> Unit,
+    onConvertToHold: () -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigSectionLabel("Tap Control")
+    HotkeyBindRow("Keyboard / Mouse Key", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+
+    StepperSliderRow("Screen X (%)", config.xRatio * 100f, 3f..97f, "${(config.xRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(xRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("Screen Y (%)", config.yRatio * 100f, 5f..95f, "${(config.yRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(yRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+
+    Text("Tap Behavior", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = listOf(
+            TouchBehaviorType.TAP to "Tap",
+            TouchBehaviorType.DOWN_UP_TAP to "Down/Up",
+            TouchBehaviorType.UP_TRIGGER to "On Release"
+        ),
+        selected = config.tapBehavior,
+        onSelect = { onChange(config.copy(tapBehavior = it)) }
+    )
+
+    StepperSliderRow("Press Delay (ms)", config.pressDelayMs.toFloat(), 0f..500f, "${config.pressDelayMs} ms", 5f, onChange = {
+        onChange(config.copy(pressDelayMs = it.roundToInt()))
+    })
+    StepperSliderRow("Release / Hold Length (ms)", config.releaseDelayMs.toFloat(), 10f..250f, "${config.releaseDelayMs} ms", 5f, onChange = {
+        onChange(config.copy(releaseDelayMs = it.roundToInt()))
+    })
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Switch Control Mode")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        WhiteActionButton("Use Repeated Tap", onClick = onConvertToRepeatTap, modifier = Modifier.weight(1f), testTag = "convert_to_repeat_tap")
+        WhiteActionButton("Use Hold Mode", onClick = onConvertToHold, modifier = Modifier.weight(1f), testTag = "convert_to_hold")
+    }
+}
+
+@Composable
+fun HoldSettingsPanel(
+    config: HoldConfig,
+    onChange: (HoldConfig) -> Unit,
+    onConvertToTap: () -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigInfoCard(
+        title = "Paired Touch Guarantee",
+        body = "Every pointer-DOWN is paired with a guaranteed pointer-UP on release, cancel, disconnect, or app switch.",
+        accent = KfEmeraldConnected
+    )
+    ConfigSectionLabel("Hold Control")
+    HotkeyBindRow("Keyboard / Mouse Key", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+
+    StepperSliderRow("Screen X (%)", config.xRatio * 100f, 3f..97f, "${(config.xRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(xRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("Screen Y (%)", config.yRatio * 100f, 5f..95f, "${(config.yRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(yRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+
+    Text("Hold Behavior", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = HoldBehavior.entries.map { it to it.label },
+        selected = config.holdBehavior,
+        onSelect = { b ->
+            onChange(
+                config.copy(
+                    holdBehavior = b,
+                    releaseBehavior = if (b == HoldBehavior.TOGGLE_LATCH) ReleaseBehavior.SECOND_PRESS_RELEASE else ReleaseBehavior.RELEASE_ON_UP
+                )
+            )
+        }
+    )
+
+    Text("Release Behavior", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = ReleaseBehavior.entries.map { it to it.label },
+        selected = config.releaseBehavior,
+        onSelect = { onChange(config.copy(releaseBehavior = it)) }
+    )
+
+    StepperSliderRow("Press Delay (ms)", config.pressDelayMs.toFloat(), 0f..500f, "${config.pressDelayMs} ms", 5f, onChange = {
+        onChange(config.copy(pressDelayMs = it.roundToInt()))
+    })
+    StepperSliderRow("Release Delay (ms)", config.releaseDelayMs.toFloat(), 0f..500f, "${config.releaseDelayMs} ms", 5f, onChange = {
+        onChange(config.copy(releaseDelayMs = it.roundToInt()))
+    })
+
+    WhiteActionButton("Switch to Normal Tap", onClick = onConvertToTap, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+fun RepeatedTapSettingsPanel(
+    config: RepeatedTapConfig,
+    onChange: (RepeatedTapConfig) -> Unit,
+    onConvertToTap: () -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigSectionLabel("Repeated Tap Control")
+    HotkeyBindRow("Keyboard / Mouse Key", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+
+    StepperSliderRow("Screen X (%)", config.xRatio * 100f, 3f..97f, "${(config.xRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(xRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("Screen Y (%)", config.yRatio * 100f, 5f..95f, "${(config.yRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(yRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+
+    StepperSliderRow("Repeat Interval (ms)", config.repeatIntervalMs.toFloat(), 20f..1000f, "${config.repeatIntervalMs} ms", 10f, onChange = {
+        onChange(config.copy(repeatIntervalMs = it.roundToInt()))
+    })
+    StepperSliderRow("Each Tap Length (ms)", config.tapDurationMs.toFloat(), 10f..250f, "${config.tapDurationMs} ms", 5f, onChange = {
+        onChange(config.copy(tapDurationMs = it.roundToInt()))
+    })
+
+    Text("Activation Mode", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = RepeatActivationMode.entries.map { it to it.label },
+        selected = config.activationMode,
+        onSelect = { m ->
+            onChange(
+                config.copy(
+                    activationMode = m,
+                    maxDurationMs = if (m == RepeatActivationMode.WHILE_HELD) 0 else config.maxDurationMs.coerceAtLeast(1000)
+                )
+            )
+        }
+    )
+
+    if (config.activationMode == RepeatActivationMode.FIXED_DURATION) {
+        StepperSliderRow("Total Loop Duration (ms)", config.maxDurationMs.coerceAtLeast(200).toFloat(), 200f..5000f, "${config.maxDurationMs} ms", 100f, onChange = {
+            onChange(config.copy(maxDurationMs = it.roundToInt()))
+        })
+    }
+
+    Text("Cancellation Behavior", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = RepeatCancelBehavior.entries.map { it to it.label },
+        selected = config.cancelBehavior,
+        onSelect = { onChange(config.copy(cancelBehavior = it)) }
+    )
+
+    WhiteActionButton("Switch to Normal Tap", onClick = onConvertToTap, modifier = Modifier.fillMaxWidth())
+}
+
+@Composable
+fun MousePickSettingsPanel(
+    config: MousePickConfig,
+    onChange: (MousePickConfig) -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigSectionLabel("Mouse Pick Control")
+    HotkeyBindRow("Mouse Button Assignment", config.mouseButtonLabel, onModify = { onRequestCapture("primary") })
+
+    StepperSliderRow("Screen X (%)", config.xRatio * 100f, 3f..97f, "${(config.xRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(xRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("Screen Y (%)", config.yRatio * 100f, 5f..95f, "${(config.yRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(yRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+
+    Text("Activation Behavior", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = MousePickActivation.entries.map { it to it.label },
+        selected = config.activationBehavior,
+        onSelect = { onChange(config.copy(activationBehavior = it)) }
+    )
+
+    Text("Cursor Restore Position", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = MouseDisplayPosition.entries.map { it to it.label },
+        selected = config.cursorDisplayPosition,
+        onSelect = { onChange(config.copy(cursorDisplayPosition = it)) }
+    )
+
+    ConfigSwitchRow(
+        label = "Restore Custom Cursor When Active",
+        checked = config.restoreCustomCursor,
+        onCheckedChange = { onChange(config.copy(restoreCustomCursor = it)) }
+    )
+    ConfigSwitchRow(
+        label = "Pass Clicks Through Overlay",
+        checked = config.clickThroughWhenVisible,
+        onCheckedChange = { onChange(config.copy(clickThroughWhenVisible = it)) }
+    )
+}
+
+@Composable
+fun AimScopeSettingsPanel(
+    config: AimScopeConfig,
+    onChange: (AimScopeConfig) -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigSectionLabel("Aim / Scope (ADS) Control")
+    HotkeyBindRow("Scope Key / Mouse Button", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+
+    StepperSliderRow("Screen X (%)", config.xRatio * 100f, 3f..97f, "${(config.xRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(xRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("Screen Y (%)", config.yRatio * 100f, 5f..95f, "${(config.yRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(yRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+
+    Text("Scope Mode", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = AimScopeMode.entries.map { it to it.label },
+        selected = config.mode,
+        onSelect = { onChange(config.copy(mode = it)) }
+    )
+
+    ConfigSwitchRow(
+        label = "Override FPS Sensitivity While Scoped",
+        checked = config.switchFpsSensitivity,
+        onCheckedChange = { onChange(config.copy(switchFpsSensitivity = it)) }
+    )
+    if (config.switchFpsSensitivity) {
+        StepperSliderRow("Scoped Horizontal (X)", config.scopedSensitivityX.toFloat(), 1f..1000f, "${config.scopedSensitivityX}", 5f, onChange = {
+            onChange(config.copy(scopedSensitivityX = it.roundToInt().coerceIn(1, 1000)))
+        })
+        StepperSliderRow("Scoped Vertical (Y)", config.scopedSensitivityY.toFloat(), 1f..1000f, "${config.scopedSensitivityY}", 5f, onChange = {
+            onChange(config.copy(scopedSensitivityY = it.roundToInt().coerceIn(1, 1000)))
+        })
+    }
+
+    ConfigSwitchRow(
+        label = "Reset View Finger on Scope Exit",
+        checked = config.resetViewFingerOnExit,
+        onCheckedChange = { onChange(config.copy(resetViewFingerOnExit = it)) }
+    )
+    StepperSliderRow("Activation Delay (ms)", config.pressDelayMs.toFloat(), 0f..500f, "${config.pressDelayMs} ms", 5f, onChange = {
+        onChange(config.copy(pressDelayMs = it.roundToInt()))
+    })
+    StepperSliderRow("Release Delay (ms)", config.releaseDelayMs.toFloat(), 0f..500f, "${config.releaseDelayMs} ms", 5f, onChange = {
+        onChange(config.copy(releaseDelayMs = it.roundToInt()))
+    })
+}
+
+@Composable
+fun SwipeSettingsPanel(
+    config: SwipeConfig,
+    onChange: (SwipeConfig) -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigSectionLabel("Swipe Gesture")
+    HotkeyBindRow("Trigger Hotkey", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+    StepperSliderRow("Start X (%)", config.startXRatio * 100f, 3f..97f, "${(config.startXRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(startXRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("Start Y (%)", config.startYRatio * 100f, 5f..95f, "${(config.startYRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(startYRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+    StepperSliderRow("End X (%)", config.endXRatio * 100f, 3f..97f, "${(config.endXRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(endXRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
+    })
+    StepperSliderRow("End Y (%)", config.endYRatio * 100f, 5f..95f, "${(config.endYRatio * 100).roundToInt()}%", 1f, onChange = {
+        onChange(config.copy(endYRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
+    })
+    StepperSliderRow("Swipe Duration (ms)", config.durationMs.toFloat(), 30f..1500f, "${config.durationMs} ms", 20f, onChange = {
+        onChange(config.copy(durationMs = it.roundToInt()))
+    })
+}
+
+@Composable
+fun MacroSettingsPanel(
+    config: MacroConfig,
+    onChange: (MacroConfig) -> Unit,
+    onRequestCapture: (String) -> Unit
+) {
+    ConfigSectionLabel("Macro Sequence")
+    HotkeyBindRow("Trigger Hotkey", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+    OutlinedTextField(
+        value = config.stepsJson,
+        onValueChange = { onChange(config.copy(stepsJson = it)) },
+        minLines = 3,
+        maxLines = 5,
+        textStyle = MaterialTheme.typography.labelSmall,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = KfCyanAccent,
+            unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
+            focusedTextColor = KfTextPrimary,
+            unfocusedTextColor = KfTextPrimary
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        WhiteActionButton(
+            text = "+ Append Tap",
+            onClick = {
+                val clean = config.stepsJson.trim().removeSuffix("]").trimEnd(',')
+                val prefix = if (clean.length <= 1) "[" else "$clean,"
+                val appended = """$prefix{"type":"TAP","xRatio":0.5,"yRatio":0.5,"durationMs":40}]"""
+                onChange(config.copy(stepsJson = appended))
+            }
+        )
+        WhiteActionButton(
+            text = "+ Delay 50ms",
+            onClick = {
+                val clean = config.stepsJson.trim().removeSuffix("]").trimEnd(',')
+                val prefix = if (clean.length <= 1) "[" else "$clean,"
+                val appended = """$prefix{"type":"DELAY","durationMs":50}]"""
+                onChange(config.copy(stepsJson = appended))
+            }
+        )
+    }
+}

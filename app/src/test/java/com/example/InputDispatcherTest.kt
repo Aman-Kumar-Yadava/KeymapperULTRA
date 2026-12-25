@@ -212,4 +212,17 @@ class InputDispatcherTest {
         assertEquals(0, dispatcher.activeSlotCount())
         assertTrue(sink.commands.contains("R"))
     }
+
+    @Test
+    fun setSystemCursorHiddenEmitsPrivilegedPointerCommands() = runTest {
+        val sink = FakeTouchSink()
+        val dispatcher = createDispatcher(sink, this)
+        assertTrue(dispatcher.startServer())
+
+        dispatcher.setSystemCursorHidden(true)
+        dispatcher.setSystemCursorHidden(false)
+
+        assertTrue(sink.commands.contains("PI 0"))
+        assertTrue(sink.commands.contains("PI 1"))
+    }
 }

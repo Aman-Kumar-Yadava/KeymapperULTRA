@@ -1,6 +1,8 @@
 package com.example.engine
 
+import com.example.data.model.FpsViewConfig
 import com.example.data.model.KeyNode
+import com.example.data.model.resolveControlConfig
 import kotlin.math.abs
 import kotlin.math.sqrt
 
@@ -42,12 +44,17 @@ class ViewAimEngine {
     private var pendingRelX: Float = 0f
     private var pendingRelY: Float = 0f
     private var initialized: Boolean = false
-    private var viewNode: KeyNode? = null
+    private var viewConfig: FpsViewConfig? = null
 
     fun configure(screenWidth: Int, screenHeight: Int, viewNode: KeyNode?) {
+        val resolved = viewNode?.resolveControlConfig() as? FpsViewConfig
+        configureFromConfig(screenWidth, screenHeight, resolved)
+    }
+
+    fun configureFromConfig(screenWidth: Int, screenHeight: Int, config: FpsViewConfig?) {
         this.screenWidth = screenWidth.coerceAtLeast(100)
         this.screenHeight = screenHeight.coerceAtLeast(100)
-        this.viewNode = viewNode
+        this.viewConfig = config
         resetAnchor()
     }
 
@@ -66,12 +73,12 @@ class ViewAimEngine {
     fun hasPendingDelta(): Boolean = abs(pendingRelX) >= 0.5f || abs(pendingRelY) >= 0.5f
 
     fun frameBounds(): ViewFrameBounds {
-        val node = viewNode
-        return if (node != null && node.customViewFrame) {
-            val l = node.viewFrameLeft.coerceIn(0.05f, 0.85f)
-            val r = node.viewFrameRight.coerceIn(l + 0.10f, 0.98f)
-            val t = node.viewFrameTop.coerceIn(0.05f, 0.80f)
-            val b = node.viewFrameBottom.coerceIn(t + 0.10f, 0.98f)
+        val cfg = viewConfig
+        return if (cfg != null && cfg.customViewFrame) {
+            val l = cfg.viewFrameLeft.coerceIn(0.05f, 0.85f)
+            val r = cfg.viewFrameRight.coerceIn(l + 0.10f, 0.98f)
+            val t = cfg.viewFrameTop.coerceIn(0.05f, 0.80f)
+            val b = cfg.viewFrameBottom.coerceIn(t + 0.10f, 0.98f)
             ViewFrameBounds(
                 minX = l * screenWidth,
                 maxX = r * screenWidth,
@@ -89,10 +96,10 @@ class ViewAimEngine {
     }
 
     fun defaultAnchor(): Pair<Float, Float> {
-        val node = viewNode
+        val cfg = viewConfig
         val bounds = frameBounds()
-        val rawX = node?.xRatio ?: 0.72f
-        val safeXRatio = if (node?.customViewFrame == true) {
+        val rawX = cfg?.anchorXRatio ?: 0.72f
+        val safeXRatio = if (cfg?.customViewFrame == true) {
             rawX.coerceIn((bounds.minX / screenWidth) + 0.02f, (bounds.maxX / screenWidth) - 0.02f)
         } else if (rawX < 0.52f) {
             // Preserve the user's requirement: placing the VIEW badge on the left half still aims on the right half.
@@ -100,7 +107,7 @@ class ViewAimEngine {
         } else {
             rawX.coerceIn(0.55f, 0.88f)
         }
-        val safeYRatio = (node?.yRatio ?: 0.46f)
+        val safeYRatio = (cfg?.anchorYRatio ?: 0.46f)
             .coerceIn((bounds.minY / screenHeight) + 0.02f, (bounds.maxY / screenHeight) - 0.02f)
         return (safeXRatio * screenWidth) to (safeYRatio * screenHeight)
     }
@@ -117,45 +124,53 @@ class ViewAimEngine {
     /**
      * Consumes accumulated raw deltas and computes the next virtual touch camera move.
      */
-    fun consumeStep(sensitivitySwitched: Boolean): ViewStepResult? {
-        val rawDx = pendingRelX
-        val rawDy = pendingRelY
-        if (abs(rawDx) < 0.5f && abs(rawDy) < 0.5f) return null
+    fun consumeStep(
+        sensitivitySwitched: Boolean,
+        overrideSensX: Int? = null,
+        overrideSensY: Int? = null
+    ): ViewStepResult? {
+        val rawDx0 = pendingRelX
+        val rawDy0 = pendingRelY
+        if (abs(rawDx0) < 0.5f && abs(rawDy0) < 0.5f) return null
         pendingRelX = 0f
         pendingRelY = 0f
 
         if (!initialized) resetAnchor()
 
-        val node = viewNode
-        val sensX = if (sensitivitySwitched) {
-            node?.switchedSensitivityX ?: 260
+        val cfg = viewConfig
+        val rawDx = if (cfg?.invertX == true) -rawDx0 else rawDx0
+        val rawDy = if (cfg?.invertY == true) -rawDy0 else rawDy0
+
+        val sensX = (overrideSensX ?: if (sensitivitySwitched) {
+            cfg?.switchedSensitivityX ?: 260
         } else {
-            node?.sensitivityX ?: 110
-        }.coerceIn(1, 1000)
-        val sensY = if (sensitivitySwitched) {
-            node?.switchedSensitivityY ?: 260
+            cfg?.sensitivityX ?: 110
+        }).coerceIn(1, 1000)
+        val sensY = (overrideSensY ?: if (sensitivitySwitched) {
+            cfg?.switchedSensitivityY ?: 260
         } else {
-            node?.sensitivityY ?: 110
-        }.coerceIn(1, 1000)
+            cfg?.sensitivityY ?: 110
+        }).coerceIn(1, 1000)
 
         // Velocity magnitude for acceleration & counter-acceleration curves
         val mag = sqrt(rawDx * rawDx + rawDy * rawDy)
-        val accelSetting = (node?.mouseAcceleration ?: 0f).coerceIn(0f, 3.0f)
+        val accelSetting = (cfg?.mouseAcceleration ?: 0f).coerceIn(0f, 3.0f)
         val accelGain = if (accelSetting > 0.01f) {
             1f + (mag / 45f).coerceAtMost(2.5f) * accelSetting * 0.45f
         } else 1f
 
-        val counterAccel = (node?.counterAcceleration ?: 0f).coerceIn(0f, 15f)
+        val counterAccel = (cfg?.counterAcceleration ?: 0f).coerceIn(0f, 15f)
         // Higher counterAcceleration makes fast erratic flicks heavier/more controlled (matching UI hint).
         val dampingFactor = 1f / (1f + (counterAccel * 0.035f) * (mag / 40f).coerceAtMost(1.8f))
 
-        val baseScale = 1.45f * accelGain * dampingFactor
+        val camSpeed = (cfg?.cameraSpeed ?: 1.0f).coerceIn(0.3f, 2.5f)
+        val baseScale = 1.45f * camSpeed * accelGain * dampingFactor
         val targetDx = rawDx * (sensX / 100f) * baseScale
         val targetDy = rawDy * (sensY / 100f) * baseScale
 
         val stepX: Float
         val stepY: Float
-        if (node?.smoothAimCurve != false) {
+        if (cfg?.smoothAimCurve != false) {
             smoothedDx = smoothedDx * 0.25f + targetDx * 0.75f
             smoothedDy = smoothedDy * 0.25f + targetDy * 0.75f
             stepX = smoothedDx
@@ -168,7 +183,7 @@ class ViewAimEngine {
         }
 
         val bounds = frameBounds()
-        val preventFreeze = node?.preventViewFreeze == true
+        val preventFreeze = cfg?.preventViewFreeze == true
         val margin = if (preventFreeze) 24f else 0f
 
         val startX = anchorX
@@ -184,7 +199,7 @@ class ViewAimEngine {
             endY > bounds.maxY - margin
 
         if (outOfBounds) {
-            if (preventFreeze || node?.onlyReleaseAtEdge != true) {
+            if (preventFreeze || cfg?.onlyReleaseAtEdge != true) {
                 val (rx, ry) = defaultAnchor()
                 val newEndX = (rx + stepX).coerceIn(bounds.minX, bounds.maxX)
                 val newEndY = (ry + stepY).coerceIn(bounds.minY, bounds.maxY)

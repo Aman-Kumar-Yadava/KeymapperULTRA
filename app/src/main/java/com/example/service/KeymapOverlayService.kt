@@ -37,13 +37,21 @@ import com.example.R
 import com.example.data.BattlegroundButtonCatalog
 import com.example.data.model.ButtonCategory
 import com.example.data.model.ComponentType
+import com.example.data.model.CustomCursorStyle
 import com.example.data.model.KeyNode
 import com.example.data.model.MouseControlMode
 import com.example.data.model.NodeColorTag
 import com.example.data.model.PointerGrabStatus
 import com.example.data.model.TouchBehaviorType
 import com.example.data.model.TouchRippleEvent
+import com.example.data.model.resolveControlConfig
+import com.example.data.model.withControlConfig
+import com.example.data.model.FpsViewConfig
+import com.example.data.model.MovementConfig
+import com.example.data.model.RepeatedTapConfig
+import com.example.engine.CursorSnapshot
 import com.example.engine.KeyLabelMapper
+import com.example.ui.custom.CustomCursorOverlayView
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -119,6 +127,8 @@ class KeymapOverlayService : Service() {
     private var quickMenuView: View? = null
     private var hudOverlayView: FrameLayout? = null
     private var rippleOverlayView: FrameLayout? = null
+    private var customCursorLayer: FrameLayout? = null
+    private var customCursorView: CustomCursorOverlayView? = null
     private var crosshairView: View? = null
     private var editOverlayView: FrameLayout? = null
 
@@ -132,6 +142,14 @@ class KeymapOverlayService : Service() {
     private var highPollingMode: Boolean = true
     private var hapticsEnabled: Boolean = true
     private var showTouchRipples: Boolean = true
+    private var customCursorEnabled: Boolean = true
+    private var customCursorStyle: CustomCursorStyle = CustomCursorStyle.ARROW
+    private var customCursorSizeDp: Float = 28f
+    private var customCursorColorHex: String = "#38BDF8"
+    private var preventDuplicateCursors: Boolean = true
+    private var customCursorSpeed: Float = 1.0f
+    private var customCursorStartXRatio: Float = 0.5f
+    private var customCursorStartYRatio: Float = 0.5f
     private var toggleModeKeyCode: Int = KeyLabelMapper.CODE_MOUSE_MIDDLE
     private var toggleModeKeyLabel: String = "Mouse-M"
     // Launch in Cursor Mode by default per user preference
@@ -264,6 +282,14 @@ class KeymapOverlayService : Service() {
             highPollingMode = prefs.highPollingMode
             hapticsEnabled = prefs.hapticsEnabled
             showTouchRipples = prefs.showTouchRipples
+            customCursorEnabled = prefs.customCursorEnabled
+            customCursorStyle = prefs.customCursorStyle
+            customCursorSizeDp = prefs.customCursorSizeDp
+            customCursorColorHex = prefs.customCursorColorHex
+            preventDuplicateCursors = prefs.preventDuplicateCursors
+            customCursorSpeed = prefs.customCursorSpeed
+            customCursorStartXRatio = prefs.customCursorStartXRatio
+            customCursorStartYRatio = prefs.customCursorStartYRatio
             bubbleSizeDp = prefs.bubbleSizeDp.coerceIn(48f, 68f)
             toggleModeKeyCode = prefs.mouseModeToggleHotkeyCode
             toggleModeKeyLabel = prefs.mouseModeToggleHotkeyLabel
@@ -287,6 +313,16 @@ class KeymapOverlayService : Service() {
                 .takeIf { it.isNotBlank() }
                 ?.let { app.container.deviceRegistry.findBestMouse(it)?.evdevPath }
             app.container.inputBridge.updateDeviceFilters(kbPath, mousePath)
+            app.container.inputBridge.updateCursorPreferences(
+                customCursorEnabled = customCursorEnabled,
+                preventDuplicateCursors = preventDuplicateCursors,
+                cursorSpeed = customCursorSpeed,
+                startXRatio = customCursorStartXRatio,
+                startYRatio = customCursorStartYRatio
+            )
+            app.container.inputBridge.setCustomCursorListener { snap ->
+                serviceScope.launch { updateCustomCursorView(snap) }
+            }
             app.container.inputDispatcher.setRippleListener { ripple ->
                 if (showTouchRipples && isTargetAppVisible && !isEditMode && ripple.isDown) {
                     serviceScope.launch { spawnRipple(ripple) }
@@ -303,6 +339,7 @@ class KeymapOverlayService : Service() {
             if (isTargetAppVisible) {
                 showHudOverlay()
                 ensureRippleOverlay()
+                ensureCustomCursorOverlay()
                 showFloatingBubble()
                 applyMouseMode(currentMouseMode)
             }
@@ -367,6 +404,7 @@ class KeymapOverlayService : Service() {
             updateNotification("Paused • switch back to $currentGameName")
         } else {
             showHudOverlay()
+            ensureCustomCursorOverlay()
             showFloatingBubble()
             applyMouseMode(currentMouseMode)
             updateNotification("Active • $currentGameName ($toggleModeKeyLabel toggles View/Cursor)")
@@ -382,6 +420,9 @@ class KeymapOverlayService : Service() {
         hudOverlayView = null
         removeViewSafe(rippleOverlayView)
         rippleOverlayView = null
+        removeViewSafe(customCursorLayer)
+        customCursorLayer = null
+        customCursorView = null
         removeViewSafe(crosshairView)
         crosshairView = null
         removeViewSafe(editOverlayView)
@@ -429,6 +470,7 @@ class KeymapOverlayService : Service() {
             removeViewSafe(crosshairView)
             crosshairView = null
         }
+        updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
         val diag = app.container.inputBridge.diagnostics.value
         val warnSuffix = if (diag.grabStatus.isWarning && mode == MouseControlMode.VIEW_LOCKED) " • ⚠ Grab blocked" else ""
         updateNotification("${mode.label}$warnSuffix • $toggleModeKeyLabel toggles mode")
@@ -467,6 +509,44 @@ class KeymapOverlayService : Service() {
         )
         rippleOverlayView = container
         runCatching { windowManager.addView(container, params) }
+    }
+
+    private fun ensureCustomCursorOverlay() {
+        if (customCursorLayer != null) return
+        val container = FrameLayout(this)
+        val cursor = CustomCursorOverlayView(this).apply {
+            configure(customCursorStyle, customCursorSizeDp, customCursorColorHex)
+            visibility = View.GONE
+        }
+        container.addView(
+            cursor,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        customCursorLayer = container
+        customCursorView = cursor
+        runCatching { windowManager.addView(container, params) }
+        updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
+    }
+
+    private fun updateCustomCursorView(snap: CursorSnapshot) {
+        val view = customCursorView ?: return
+        val visible = isTargetAppVisible &&
+            !isEditMode &&
+            currentMouseMode != MouseControlMode.VIEW_LOCKED &&
+            snap.shouldShowCustomCursor
+        view.moveTo(snap.xPx, snap.yPx, visible)
     }
 
     private fun spawnRipple(event: TouchRippleEvent) {
@@ -703,7 +783,8 @@ class KeymapOverlayService : Service() {
             val kbTag = if (diag.keyboardConnected) "KB✓" else "KB–"
             val msTag = if (diag.mouseConnected) "MS✓" else "MS–"
             val warnLine = diag.grabWarning?.let { "\n⚠ $it" }.orEmpty()
-            text = "$fgState • ${diag.backendName} • $kbTag $msTag\nSlots:${diag.activeSlots} In:${diag.eventsCaptured} Out:${diag.injectionsSent} Drop:${diag.synDroppedCount}$warnLine"
+            val cursorLine = "\nOS Cursor: ${if (diag.systemCursorState.isHiddenConfirmed) "Hidden" else "Visible/Blocked"} • Custom: ${if (diag.customCursorVisible) "ON" else "OFF"}"
+            text = "$fgState • ${diag.backendName} • $kbTag $msTag\nSlots:${diag.activeSlots} In:${diag.eventsCaptured} Out:${diag.injectionsSent} Drop:${diag.synDroppedCount}$cursorLine$warnLine"
         }
         panel.addView(statusTv)
 
@@ -998,36 +1079,89 @@ class KeymapOverlayService : Service() {
                 card.addView(tv, lp)
             }
 
-            addRowBtn("Modify Hotkey (${node.hotkeyLabel})", "#FF0EA5E9") {
-                showCapturePrompt(index) {
-                    onChanged()
-                    showNodeSettingsSheet(index, onChanged)
-                }
-            }
-            addRowBtn("Type: ${node.touchType.label} (Tap to cycle)") {
-                val all = TouchBehaviorType.entries
-                val next = all[(all.indexOf(node.touchType) + 1) % all.size]
-                workingNodes[index] = node.copy(touchType = next)
-                onChanged()
-                showNodeSettingsSheet(index, onChanged)
-            }
-            if (node.touchType == TouchBehaviorType.LOOP_TAP) {
-                addRowBtn("Loop Interval: ${node.loopIntervalMs}ms (+20ms)") {
-                    val v = if (node.loopIntervalMs >= 300) 40 else node.loopIntervalMs + 20
-                    workingNodes[index] = node.copy(loopIntervalMs = v)
-                    onChanged()
-                    showNodeSettingsSheet(index, onChanged)
-                }
-                addRowBtn("Loop Duration: ${if (node.loopMaxDurationMs == 0) "While Held" else "${node.loopMaxDurationMs}ms"} (Cycle)") {
-                    val v = when (node.loopMaxDurationMs) {
-                        0 -> 500
-                        500 -> 1000
-                        1000 -> 2000
-                        else -> 0
+            val cfg = node.resolveControlConfig()
+            when (cfg) {
+                is MovementConfig -> {
+                    addRowBtn("WASD Dead Zone: ${(cfg.deadZone * 100).toInt()}% (Cycle)") {
+                        val nextDead = when {
+                            cfg.deadZone < 0.12f -> 0.16f
+                            cfg.deadZone < 0.22f -> 0.28f
+                            else -> 0.08f
+                        }
+                        workingNodes[index] = node.withControlConfig(cfg.copy(deadZone = nextDead))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
                     }
-                    workingNodes[index] = node.copy(loopMaxDurationMs = v)
-                    onChanged()
-                    showNodeSettingsSheet(index, onChanged)
+                    addRowBtn("Move Sensitivity: ${String.format("%.2f", cfg.movementSensitivity)}x (Cycle)") {
+                        val nextSens = if (cfg.movementSensitivity >= 1.6f) 0.75f else cfg.movementSensitivity + 0.2f
+                        workingNodes[index] = node.withControlConfig(cfg.copy(movementSensitivity = nextSens.coerceIn(0.25f, 2.0f)))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Normalize Diagonals: ${if (cfg.normalizeDiagonals) "ON" else "OFF"}") {
+                        workingNodes[index] = node.withControlConfig(cfg.copy(normalizeDiagonals = !cfg.normalizeDiagonals))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                }
+                is FpsViewConfig -> {
+                    addRowBtn("Horizontal Sens (X): ${cfg.sensitivityX} (+5)") {
+                        val nextX = if (cfg.sensitivityX >= 95) 15 else cfg.sensitivityX + 5
+                        workingNodes[index] = node.withControlConfig(cfg.copy(sensitivityX = nextX))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Vertical Sens (Y): ${cfg.sensitivityY} (+5)") {
+                        val nextY = if (cfg.sensitivityY >= 95) 15 else cfg.sensitivityY + 5
+                        workingNodes[index] = node.withControlConfig(cfg.copy(sensitivityY = nextY))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Invert X: ${if (cfg.invertX) "ON" else "OFF"} | Invert Y: ${if (cfg.invertY) "ON" else "OFF"}") {
+                        workingNodes[index] = node.withControlConfig(cfg.copy(invertY = !cfg.invertY))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                }
+                is RepeatedTapConfig -> {
+                    addRowBtn("Modify Hotkey (${node.hotkeyLabel})", "#FF0EA5E9") {
+                        showCapturePrompt(index) {
+                            onChanged()
+                            showNodeSettingsSheet(index, onChanged)
+                        }
+                    }
+                    addRowBtn("Repeat Interval: ${cfg.repeatIntervalMs}ms (+20ms)") {
+                        val v = if (cfg.repeatIntervalMs >= 300) 40 else cfg.repeatIntervalMs + 20
+                        workingNodes[index] = node.withControlConfig(cfg.copy(repeatIntervalMs = v))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Duration: ${if (cfg.maxDurationMs == 0) "While Held" else "${cfg.maxDurationMs}ms"} (Cycle)") {
+                        val v = when (cfg.maxDurationMs) {
+                            0 -> 500
+                            500 -> 1000
+                            1000 -> 2000
+                            else -> 0
+                        }
+                        workingNodes[index] = node.withControlConfig(cfg.copy(maxDurationMs = v))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                }
+                else -> {
+                    addRowBtn("Modify Hotkey (${node.hotkeyLabel})", "#FF0EA5E9") {
+                        showCapturePrompt(index) {
+                            onChanged()
+                            showNodeSettingsSheet(index, onChanged)
+                        }
+                    }
+                    addRowBtn("Type: ${node.touchType.label} (Tap to cycle)") {
+                        val allowed = listOf(TouchBehaviorType.TAP, TouchBehaviorType.PRESS, TouchBehaviorType.HOLD, TouchBehaviorType.LOOP_TAP)
+                        val next = allowed[(allowed.indexOf(node.touchType) + 1).coerceAtLeast(0) % allowed.size]
+                        workingNodes[index] = node.copy(touchType = next, configJson = "")
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
                 }
             }
             addRowBtn("Enabled: ${if (node.enabled) "ON" else "OFF"} (Tap to toggle)", if (node.enabled) "#FF065F46" else "#FF334155") {
@@ -1408,6 +1542,7 @@ class KeymapOverlayService : Service() {
         _isRunning.value = false
         _activeGameName.value = ""
         app.container.onMouseModeCallback = null
+        app.container.inputBridge.setCustomCursorListener(null)
         app.container.inputDispatcher.setRippleListener(null)
         app.container.inputBridge.stopCapture()
         hideAllGameOverlays()

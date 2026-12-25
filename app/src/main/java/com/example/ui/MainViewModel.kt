@@ -10,6 +10,7 @@ import com.example.data.KeyForgeRepository
 import com.example.data.SettingsDataStore
 import com.example.data.model.AppPreferences
 import com.example.data.model.BattlegroundButtonTemplate
+import com.example.data.model.CustomCursorStyle
 import com.example.data.model.EnginePreference
 import com.example.data.model.GameEntry
 import com.example.data.model.InputBridgeDiagnostics
@@ -539,6 +540,61 @@ class MainViewModel(
 
     fun setEnableEvdevCapture(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setEnableEvdevCapture(enabled) }
+    }
+
+    fun setCustomCursorEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setCustomCursorEnabled(enabled)
+            syncCursorPrefsNow(preferences.value.copy(customCursorEnabled = enabled))
+        }
+    }
+
+    fun setCustomCursorStyle(style: CustomCursorStyle) {
+        viewModelScope.launch { settingsStore.setCustomCursorStyle(style) }
+    }
+
+    fun setCustomCursorSize(sizeDp: Float) {
+        viewModelScope.launch { settingsStore.setCustomCursorSize(sizeDp) }
+    }
+
+    fun setCustomCursorColor(hex: String) {
+        viewModelScope.launch { settingsStore.setCustomCursorColor(hex) }
+    }
+
+    fun setPreventDuplicateCursors(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setPreventDuplicateCursors(enabled)
+            syncCursorPrefsNow(preferences.value.copy(preventDuplicateCursors = enabled))
+        }
+    }
+
+    fun setCustomCursorSpeed(speed: Float) {
+        viewModelScope.launch {
+            settingsStore.setCustomCursorSpeed(speed)
+            syncCursorPrefsNow(preferences.value.copy(customCursorSpeed = speed))
+        }
+    }
+
+    fun setCustomCursorStartPosition(xRatio: Float, yRatio: Float) {
+        viewModelScope.launch {
+            settingsStore.setCustomCursorStartPosition(xRatio, yRatio)
+            syncCursorPrefsNow(
+                preferences.value.copy(
+                    customCursorStartXRatio = xRatio,
+                    customCursorStartYRatio = yRatio
+                )
+            )
+        }
+    }
+
+    private fun syncCursorPrefsNow(prefs: AppPreferences) {
+        inputBridge.updateCursorPreferences(
+            customCursorEnabled = prefs.customCursorEnabled,
+            preventDuplicateCursors = prefs.preventDuplicateCursors,
+            cursorSpeed = prefs.customCursorSpeed,
+            startXRatio = prefs.customCursorStartXRatio,
+            startYRatio = prefs.customCursorStartYRatio
+        )
     }
 
     fun refreshInputDevices(probeEvdev: Boolean = false) {

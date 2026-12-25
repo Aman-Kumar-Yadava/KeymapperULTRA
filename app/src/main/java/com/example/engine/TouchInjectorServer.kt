@@ -24,6 +24,8 @@ import java.lang.reflect.Method
  *   M <slot 0..9> <x> <y>   -> Pointer move (ACTION_MOVE preserving all active pointers)
  *   U <slot 0..9> <x> <y>   -> Pointer up   (ACTION_UP or ACTION_POINTER_UP)
  *   R                       -> Release all active pointers cleanly
+ *   PI 0                    -> Attempt privileged system pointer hide -> CURSOR:HIDDEN:<m> or CURSOR:BLOCKED:<r>
+ *   PI 1                    -> Restore system pointer -> CURSOR:VISIBLE
  *   P                       -> Health ping -> prints "PONG <activeCount>"
  *   C                       -> Capability query -> prints "CAP:MULTITOUCH_10"
  *   Q                       -> Release all and exit
@@ -92,6 +94,14 @@ object TouchInjectorServer {
                     }
                 }
                 "R" -> releaseAll()
+                "PI" -> {
+                    val mode = parts.getOrNull(1) ?: "1"
+                    if (mode == "0") {
+                        attemptHideSystemCursor()
+                    } else {
+                        attemptRestoreSystemCursor()
+                    }
+                }
                 "P" -> {
                     println("PONG ${activeCount()}")
                     System.out.flush()
@@ -101,12 +111,55 @@ object TouchInjectorServer {
                     System.out.flush()
                 }
                 "Q" -> {
+                    attemptRestoreSystemCursor()
                     releaseAll()
                     break
                 }
             }
         }
+        attemptRestoreSystemCursor()
         releaseAll()
+    }
+
+    private fun attemptHideSystemCursor() {
+        val im = inputManagerInstance
+        if (im == null) {
+            println("CURSOR:BLOCKED:NO_INPUT_MANAGER")
+            System.out.flush()
+            return
+        }
+        // Probe Android's privileged pointer visibility / icon APIs truthfully.
+        // Type 0 = PointerIcon.TYPE_NULL (blank/hidden cursor) on ROMs honoring global setPointerIconType.
+        val hiddenMethod = runCatching {
+            val m = im.javaClass.getMethod("setPointerIconType", Int::class.javaPrimitiveType)
+            m.invoke(im, 0)
+            "setPointerIconType(NULL)"
+        }.getOrNull() ?: runCatching {
+            val m = im.javaClass.getMethod("setPointerVisible", Boolean::class.javaPrimitiveType)
+            m.invoke(im, false)
+            "setPointerVisible(false)"
+        }.getOrNull()
+
+        if (hiddenMethod != null) {
+            println("CURSOR:HIDDEN:$hiddenMethod")
+        } else {
+            println("CURSOR:BLOCKED:UNSUPPORTED_BY_ROM")
+        }
+        System.out.flush()
+    }
+
+    private fun attemptRestoreSystemCursor() {
+        val im = inputManagerInstance ?: return
+        runCatching {
+            val m = im.javaClass.getMethod("setPointerIconType", Int::class.javaPrimitiveType)
+            m.invoke(im, 1000) // PointerIcon.TYPE_ARROW
+        }
+        runCatching {
+            val m = im.javaClass.getMethod("setPointerVisible", Boolean::class.javaPrimitiveType)
+            m.invoke(im, true)
+        }
+        println("CURSOR:VISIBLE")
+        System.out.flush()
     }
 
     private fun initInputInjector(): Boolean {

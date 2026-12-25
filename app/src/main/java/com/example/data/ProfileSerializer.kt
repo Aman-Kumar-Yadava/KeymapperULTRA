@@ -14,7 +14,7 @@ object ProfileSerializer {
 
     fun exportToJson(profile: KeymapProfile): String {
         val root = JSONObject()
-        root.put("schema", "keyforge_profile_v2")
+        root.put("schema", "keyforge_profile_v3")
         root.put("name", profile.name)
         root.put("gamePackageName", profile.gamePackageName)
         root.put("description", profile.description)
@@ -68,6 +68,7 @@ object ProfileSerializer {
             obj.put("smoothAimCurve", n.smoothAimCurve)
             obj.put("swipeDurationMs", n.swipeDurationMs)
             obj.put("macroStepsJson", n.macroStepsJson)
+            obj.put("configJson", n.configJson)
             nodesArray.put(obj)
         }
         root.put("nodes", nodesArray)
@@ -144,7 +145,8 @@ object ProfileSerializer {
                             preventViewFreeze = o.optBoolean("preventViewFreeze", false),
                             smoothAimCurve = o.optBoolean("smoothAimCurve", true),
                             swipeDurationMs = o.optInt("swipeDurationMs", 180).coerceIn(30, 1500),
-                            macroStepsJson = o.optString("macroStepsJson", "[]")
+                            macroStepsJson = o.optString("macroStepsJson", "[]"),
+                            configJson = o.optString("configJson", "")
                         )
                     )
                 }

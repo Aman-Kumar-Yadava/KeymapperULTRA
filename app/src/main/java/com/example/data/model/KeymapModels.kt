@@ -80,6 +80,20 @@ enum class PointerGrabStatus(val label: String, val isWarning: Boolean) {
     DISABLED_BY_USER("Cursor Hiding Disabled", false)
 }
 
+enum class CustomCursorStyle(val label: String) {
+    ARROW("Cyber Arrow"),
+    CROSSHAIR_DOT("Crosshair Dot"),
+    GAMING_CHEVRON("Chevron"),
+    RING("Target Ring")
+}
+
+enum class SystemCursorState(val label: String, val isHiddenConfirmed: Boolean) {
+    VISIBLE("System Cursor Visible", false),
+    HIDDEN_PRIVILEGED("System Cursor Hidden (Privileged)", true),
+    HIDE_BLOCKED("System Cursor Hide Blocked by OS", false),
+    UNAVAILABLE("No Privileged Backend", false)
+}
+
 data class InputDeviceInfo(
     val id: Int,
     val descriptor: String,
@@ -175,7 +189,8 @@ data class KeyNode(
     val preventViewFreeze: Boolean = false,
     val smoothAimCurve: Boolean = true,
     val swipeDurationMs: Int = 180,
-    val macroStepsJson: String = "[]"
+    val macroStepsJson: String = "[]",
+    val configJson: String = ""
 )
 
 data class KeymapProfile(
@@ -250,6 +265,9 @@ data class InputBridgeDiagnostics(
     val mouseConnected: Boolean = false,
     val lastCursorXRatio: Float = 0.5f,
     val lastCursorYRatio: Float = 0.5f,
+    val systemCursorState: SystemCursorState = SystemCursorState.VISIBLE,
+    val customCursorVisible: Boolean = false,
+    val cursorStatusMessage: String? = null,
     val lastRawEvent: String = "No input captured yet",
     val lastError: String? = null
 )
@@ -264,6 +282,14 @@ data class AppPreferences(
     val autoStartOverlayOnLaunch: Boolean = true,
     val highPollingMode: Boolean = true,
     val hideMousePointerInViewMode: Boolean = true,
+    val customCursorEnabled: Boolean = true,
+    val customCursorStyle: CustomCursorStyle = CustomCursorStyle.ARROW,
+    val customCursorSizeDp: Float = 28f,
+    val customCursorColorHex: String = "#38BDF8",
+    val preventDuplicateCursors: Boolean = true,
+    val customCursorSpeed: Float = 1.0f,
+    val customCursorStartXRatio: Float = 0.5f,
+    val customCursorStartYRatio: Float = 0.5f,
     val mouseModeToggleHotkeyCode: Int = -3, // CODE_MOUSE_MIDDLE
     val mouseModeToggleHotkeyLabel: String = "Mouse-M",
     val enableEvdevCapture: Boolean = true,

@@ -182,4 +182,116 @@ class DatabaseMigrationTest {
         db.close()
         context.deleteDatabase(dbName)
     }
+
+    @Test
+    fun migration3To4PreservesExistingRowsAndAddsConfigJsonColumn() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val dbName = "migration_v3_to_v4_test.db"
+        context.deleteDatabase(dbName)
+
+        val callback = object : SupportSQLiteOpenHelper.Callback(3) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS key_nodes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        profileId INTEGER NOT NULL,
+                        componentType TEXT NOT NULL,
+                        label TEXT NOT NULL,
+                        hotkeyCode INTEGER NOT NULL,
+                        hotkeyLabel TEXT NOT NULL,
+                        xRatio REAL NOT NULL,
+                        yRatio REAL NOT NULL,
+                        endXRatio REAL NOT NULL,
+                        endYRatio REAL NOT NULL,
+                        radiusDp REAL NOT NULL,
+                        touchType TEXT NOT NULL,
+                        crazyTapCps INTEGER NOT NULL,
+                        loopIntervalMs INTEGER NOT NULL DEFAULT 80,
+                        loopTapDurationMs INTEGER NOT NULL DEFAULT 35,
+                        loopMaxDurationMs INTEGER NOT NULL DEFAULT 0,
+                        resetViewFinger INTEGER NOT NULL,
+                        resetJoystick INTEGER NOT NULL,
+                        switchMouseDisplay INTEGER NOT NULL,
+                        colorTag TEXT NOT NULL,
+                        switchMouseHotkey TEXT NOT NULL,
+                        resetViewHotkey TEXT NOT NULL,
+                        mouseDisplayPosition TEXT NOT NULL,
+                        customViewFrame INTEGER NOT NULL,
+                        sensitivityX INTEGER NOT NULL,
+                        sensitivityY INTEGER NOT NULL,
+                        linkSensitivity INTEGER NOT NULL,
+                        switchSensitivityHotkey TEXT NOT NULL,
+                        switchSensitivityMode TEXT NOT NULL,
+                        switchedSensitivityX INTEGER NOT NULL,
+                        switchedSensitivityY INTEGER NOT NULL,
+                        onlyReleaseAtEdge INTEGER NOT NULL,
+                        releaseDelayMs INTEGER NOT NULL,
+                        pressDelayMs INTEGER NOT NULL,
+                        counterAcceleration REAL NOT NULL,
+                        preventViewFreeze INTEGER NOT NULL,
+                        smoothAimCurve INTEGER NOT NULL,
+                        swipeDurationMs INTEGER NOT NULL,
+                        macroStepsJson TEXT NOT NULL,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        nodeOpacity REAL NOT NULL DEFAULT 1.0,
+                        mouseAcceleration REAL NOT NULL DEFAULT 0.0,
+                        viewFrameLeft REAL NOT NULL DEFAULT 0.53,
+                        viewFrameTop REAL NOT NULL DEFAULT 0.14,
+                        viewFrameRight REAL NOT NULL DEFAULT 0.95,
+                        viewFrameBottom REAL NOT NULL DEFAULT 0.86
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO key_nodes (
+                        id, profileId, componentType, label, hotkeyCode, hotkeyLabel,
+                        xRatio, yRatio, endXRatio, endYRatio, radiusDp, touchType,
+                        crazyTapCps, loopIntervalMs, loopTapDurationMs, loopMaxDurationMs,
+                        resetViewFinger, resetJoystick, switchMouseDisplay, colorTag,
+                        switchMouseHotkey, resetViewHotkey, mouseDisplayPosition,
+                        customViewFrame, sensitivityX, sensitivityY, linkSensitivity,
+                        switchSensitivityHotkey, switchSensitivityMode, switchedSensitivityX,
+                        switchedSensitivityY, onlyReleaseAtEdge, releaseDelayMs, pressDelayMs,
+                        counterAcceleration, preventViewFreeze, smoothAimCurve, swipeDurationMs,
+                        macroStepsJson
+                    ) VALUES (
+                        20, 1, 'JOYSTICK', 'WASD', 0, 'WASD',
+                        0.18, 0.72, 0.18, 0.72, 54.0, 'TAP',
+                        10, 80, 35, 0,
+                        0, 0, 0, 'CYAN',
+                        '', '', 'CENTER',
+                        0, 100, 100, 0,
+                        '', 'LONG_PRESS', 250,
+                        250, 0, 0, 0,
+                        6.0, 1, 1, 180,
+                        '[]'
+                    )
+                    """.trimIndent()
+                )
+            }
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(callback)
+                .build()
+        )
+        val db = helper.writableDatabase
+        KeyForgeDatabase.MIGRATION_3_4.migrate(db)
+
+        db.query("SELECT label, componentType, configJson FROM key_nodes WHERE id = 20").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("WASD", c.getString(0))
+            assertEquals("JOYSTICK", c.getString(1))
+            assertEquals("", c.getString(2))
+        }
+
+        db.close()
+        context.deleteDatabase(dbName)
+    }
 }

@@ -97,7 +97,8 @@ data class KeyNodeEntity(
     val preventViewFreeze: Boolean,
     val smoothAimCurve: Boolean,
     val swipeDurationMs: Int,
-    val macroStepsJson: String
+    val macroStepsJson: String,
+    val configJson: String = ""
 )
 
 fun GameEntryEntity.toDomain() = GameEntry(
@@ -192,7 +193,8 @@ fun KeyNodeEntity.toDomain() = KeyNode(
     preventViewFreeze = preventViewFreeze,
     smoothAimCurve = smoothAimCurve,
     swipeDurationMs = swipeDurationMs,
-    macroStepsJson = macroStepsJson
+    macroStepsJson = macroStepsJson,
+    configJson = configJson
 )
 
 fun KeyNode.toEntity(profileIdOverride: Long = profileId) = KeyNodeEntity(
@@ -241,5 +243,6 @@ fun KeyNode.toEntity(profileIdOverride: Long = profileId) = KeyNodeEntity(
     preventViewFreeze = preventViewFreeze,
     smoothAimCurve = smoothAimCurve,
     swipeDurationMs = swipeDurationMs,
-    macroStepsJson = macroStepsJson
+    macroStepsJson = macroStepsJson,
+    configJson = configJson
 )
