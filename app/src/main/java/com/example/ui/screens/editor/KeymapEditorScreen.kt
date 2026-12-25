@@ -36,7 +36,6 @@ import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
-import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ControlCamera
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.PlayCircleOutline
@@ -65,6 +64,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -188,7 +188,13 @@ fun KeymapEditorScreen(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val midX = size.width / 2f
             val midY = size.height / 2f
-            drawLine(KfCyanAccent.copy(alpha = 0.14f), Offset(midX, 0f), Offset(midX, size.height), 1f)
+            drawLine(
+                color = KfCyanAccent.copy(alpha = 0.36f),
+                start = Offset(midX, 0f),
+                end = Offset(midX, size.height),
+                strokeWidth = 2.5f,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+            )
             drawLine(KfCyanAccent.copy(alpha = 0.14f), Offset(0f, midY), Offset(size.width, midY), 1f)
 
             state.nodes.forEach { n ->
@@ -199,6 +205,28 @@ fun KeymapEditorScreen(
                     drawCircle(colorForNodeTag(n.colorTag), 8f, end)
                 }
             }
+        }
+
+        // Subtle zone labels clarifying Left Half = WASD, Right Half = View Aim
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(top = 68.dp, start = 16.dp, end = 16.dp)
+        ) {
+            Text(
+                text = "LEFT • WASD ZONE",
+                style = MaterialTheme.typography.labelSmall,
+                color = KfCyanAccent.copy(alpha = 0.58f),
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "RIGHT • VIEW AIM ZONE",
+                style = MaterialTheme.typography.labelSmall,
+                color = KfCyanAccent.copy(alpha = 0.58f),
+                fontWeight = FontWeight.Bold
+            )
         }
 
         // Interactive draggable node canvas
@@ -524,9 +552,26 @@ private fun OverlayNodeBadge(
                 }
             }
             ComponentType.FPS_VIEW -> {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "FPS View", tint = Color.White, modifier = Modifier.size(22.dp))
-                    Text(node.switchMouseHotkey.ifBlank { "View" }, style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, maxLines = 1)
+                val routedToRight = node.xRatio < 0.52f
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = "VIEW",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = if (routedToRight) "→ R Aim" else node.switchMouseHotkey.ifBlank { "Mouse-M" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (routedToRight) KfCyanAccent else KfTextPrimary.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
             ComponentType.FREE_LOOK -> Icon(Icons.Rounded.Visibility, contentDescription = "Free look", tint = accent, modifier = Modifier.size(20.dp))

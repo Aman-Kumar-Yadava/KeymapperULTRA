@@ -15,8 +15,10 @@ import java.util.concurrent.ConcurrentHashMap
 class InputDispatcher(
     private val privilegeManager: PrivilegeManager
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(2))
     private val activeLoopJobs = ConcurrentHashMap<Long, Job>()
+    @Volatile
+    private var joystickLoopJob: Job? = null
 
     val canInjectLive: Boolean
         get() {
@@ -29,8 +31,41 @@ class InputDispatcher(
     }
 
     fun dispatchSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
-        val dur = durationMs.coerceIn(12, 2000)
+        val dur = durationMs.coerceIn(10, 2000)
         return privilegeManager.executePrivilegedCommand("input swipe $x1 $y1 $x2 $y2 $dur")
+    }
+
+    /**
+     * Smooth non-blocking virtual WASD joystick loop.
+     * Holds the virtual finger deflected from (cx, cy) -> (tx, ty) continuously while WASD is held,
+     * canceling cleanly and pivoting immediately when direction keys change or all keys are released.
+     */
+    fun updateJoystickVector(
+        cx: Int,
+        cy: Int,
+        tx: Int,
+        ty: Int,
+        active: Boolean,
+        onInjection: () -> Unit = {}
+    ) {
+        joystickLoopJob?.cancel()
+        joystickLoopJob = null
+        if (!active) return
+
+        joystickLoopJob = scope.launch {
+            // Initial fast throw to start moving immediately
+            if (dispatchSwipe(cx, cy, tx, ty, 65)) onInjection()
+            // Keep deflected continuously in smooth overlapping segments while keys remain held
+            while (isActive) {
+                if (dispatchSwipe(tx, ty, tx, ty, 190)) onInjection()
+                delay(175L)
+            }
+        }
+    }
+
+    fun stopJoystick() {
+        joystickLoopJob?.cancel()
+        joystickLoopJob = null
     }
 
     /**
@@ -71,6 +106,7 @@ class InputDispatcher(
     }
 
     fun stopAll() {
+        stopJoystick()
         activeLoopJobs.values.forEach { it.cancel() }
         activeLoopJobs.clear()
     }

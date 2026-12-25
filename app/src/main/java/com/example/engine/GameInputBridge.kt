@@ -18,16 +18,21 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Live background input bridge that reads physical keyboard/mouse events via `getevent -l`
- * over Root (`su`) or Shizuku (`adb shell`) and translates them into real in-game touch actions:
- * - WASD virtual joystick dragging
- * - FPS View relative mouse-look swipes (active in VIEW_HIDDEN mode)
- * - Mode Changer hotkey switching between VIEW_HIDDEN (pointer hidden) & CURSOR_VISIBLE
- * - Tap, Hold (toggle latch), Press, Loop Tap (interval + tap duration + max duration),
- *   Down/Up Tap, Up Trigger, Swipe, Mouse Scroll, and Macro sequences.
+ * over Root (`su`) or Shizuku (`adb shell`).
+ *
+ * Key guarantees:
+ * - Strictly paused when foreground app != selected game (`isGameInForeground == false`)
+ * - Thread-safe held key tracking + continuous non-blocking WASD virtual joystick loop
+ * - Half-screen layout rule: Left half drives WASD joystick, Right half drives View camera aim.
+ *   Even if the VIEW button badge is placed on the LEFT half, its touch-drag anchor automatically
+ *   targets the safe RIGHT half camera zone so it works reliably anywhere!
+ * - EV_SYN (SYN_REPORT) batching for smooth diagonal mouse-look deltas with cumulative anchor.
  */
 class GameInputBridge(
     private val privilegeManager: PrivilegeManager,
@@ -35,6 +40,7 @@ class GameInputBridge(
     private val onMouseModeChanged: (MouseControlMode) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val commandScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     private val _diagnostics = MutableStateFlow(InputBridgeDiagnostics())
     val diagnostics: StateFlow<InputBridgeDiagnostics> = _diagnostics.asStateFlow()
@@ -51,14 +57,22 @@ class GameInputBridge(
     @Volatile
     private var modeToggleKeyCode: Int = KeyLabelMapper.CODE_MOUSE_MIDDLE
     @Volatile
-    private var mouseMode: MouseControlMode = MouseControlMode.CURSOR_VISIBLE
+    private var mouseMode: MouseControlMode = MouseControlMode.VIEW_HIDDEN
+    @Volatile
+    private var isGameInForeground: Boolean = false
 
-    private val heldKeys = mutableSetOf<Int>()
-    private val latchedHoldNodes = mutableSetOf<Int>()
+    private val heldKeys = ConcurrentHashMap.newKeySet<Int>()
+    private val latchedHoldNodes = ConcurrentHashMap.newKeySet<Int>()
+
     private var pendingRelX = 0
     private var pendingRelY = 0
     private var lastLookFlushMs = 0L
     private var isScopeSwitched = false
+
+    // Cumulative right-half camera anchor so consecutive drags glide smoothly instead of jumping
+    private var aimAnchorX = 0f
+    private var aimAnchorY = 0f
+    private var aimAnchorInitialized = false
 
     fun updateMapping(
         newNodes: List<KeyNode>,
@@ -70,10 +84,38 @@ class GameInputBridge(
         screenWidth = width.coerceAtLeast(100)
         screenHeight = height.coerceAtLeast(100)
         modeToggleKeyCode = toggleKeyCode
+        resetAimAnchor()
+    }
+
+    /**
+     * Enables or pauses input injection strictly based on whether the selected game is in foreground.
+     */
+    fun setGameInForeground(inForeground: Boolean) {
+        val prev = isGameInForeground
+        isGameInForeground = inForeground
+        if (!inForeground && prev) {
+            // Immediately release all held keys, stop loops, and stop joystick when leaving the game
+            heldKeys.clear()
+            latchedHoldNodes.clear()
+            pendingRelX = 0
+            pendingRelY = 0
+            isScopeSwitched = false
+            dispatcher.stopAll()
+            resetAimAnchor()
+            _diagnostics.value = _diagnostics.value.copy(
+                lastRawEvent = "Paused — outside selected game"
+            )
+        } else if (inForeground && !prev) {
+            resetAimAnchor()
+            _diagnostics.value = _diagnostics.value.copy(
+                lastRawEvent = "Active — selected game in foreground"
+            )
+        }
     }
 
     fun setMouseMode(mode: MouseControlMode) {
         mouseMode = mode
+        resetAimAnchor()
         _diagnostics.value = _diagnostics.value.copy(mouseMode = mode)
         onMouseModeChanged(mode)
     }
@@ -144,9 +186,12 @@ class GameInputBridge(
     }
 
     fun stopCapture() {
+        isGameInForeground = false
         dispatcher.stopAll()
         heldKeys.clear()
         latchedHoldNodes.clear()
+        pendingRelX = 0
+        pendingRelY = 0
         captureJob?.cancel()
         captureJob = null
         runCatching { captureProcess?.destroy() }
@@ -154,25 +199,22 @@ class GameInputBridge(
         _diagnostics.value = _diagnostics.value.copy(isCapturing = false)
     }
 
-    /**
-     * Also accepts relative mouse deltas directly from View.OnCapturedPointerListener
-     * when Android 8+ Pointer Capture is active (works even alongside evdev).
-     */
     fun onCapturedMouseDelta(dx: Float, dy: Float) {
-        if (mouseMode != MouseControlMode.VIEW_HIDDEN) return
+        if (!isGameInForeground || mouseMode != MouseControlMode.VIEW_HIDDEN) return
         pendingRelX += dx.toInt()
         pendingRelY += dy.toInt()
         flushMouseLookIfReady()
     }
 
     fun onDirectKeyEvent(keyCode: Int, isDown: Boolean) {
+        if (!isGameInForeground) return
         if (isDown) handleKeyDown(keyCode) else handleKeyUp(keyCode)
     }
 
     private fun processEvdevLine(line: String) {
-        // Typical `getevent -l` line:
-        // /dev/input/event4: EV_KEY       KEY_W                DOWN
-        // /dev/input/event5: EV_REL       REL_X                00000005
+        // Strictly ignore ALL input when outside the selected game!
+        if (!isGameInForeground) return
+
         val parts = line.trim().split(Regex("\\s+"))
         if (parts.size < 4) return
         val evType = parts[1]
@@ -184,21 +226,16 @@ class GameInputBridge(
                 val androidCode = EvdevKeyMap.keyCodeFromEvdevName(evCode) ?: return
                 val isDown = evVal == "DOWN"
                 val isUp = evVal == "UP"
-                if (!isDown && !isUp) return
+                if (!isDown && !isUp) return // Ignore REPEAT spam
                 recordEvent("$evCode $evVal")
                 if (isDown) handleKeyDown(androidCode) else handleKeyUp(androidCode)
             }
             "EV_REL" -> {
+                if (mouseMode != MouseControlMode.VIEW_HIDDEN && evCode != "REL_WHEEL") return
                 val raw = runCatching { evVal.toLong(16).toInt() }.getOrNull() ?: return
                 when (evCode) {
-                    "REL_X" -> if (mouseMode == MouseControlMode.VIEW_HIDDEN) {
-                        pendingRelX += raw
-                        flushMouseLookIfReady()
-                    }
-                    "REL_Y" -> if (mouseMode == MouseControlMode.VIEW_HIDDEN) {
-                        pendingRelY += raw
-                        flushMouseLookIfReady()
-                    }
+                    "REL_X" -> pendingRelX += raw
+                    "REL_Y" -> pendingRelY += raw
                     "REL_WHEEL" -> {
                         val scrollCode = if (raw > 0) KeyLabelMapper.CODE_SCROLL_UP else KeyLabelMapper.CODE_SCROLL_DOWN
                         recordEvent("WHEEL ${if (raw > 0) "UP" else "DOWN"}")
@@ -206,46 +243,54 @@ class GameInputBridge(
                     }
                 }
             }
+            "EV_SYN" -> {
+                if (evCode == "SYN_REPORT" && (pendingRelX != 0 || pendingRelY != 0)) {
+                    flushMouseLookIfReady()
+                }
+            }
         }
     }
 
     private fun handleKeyDown(keyCode: Int) {
-        // Mode Changer hotkey toggles View (Hidden Pointer) <-> Cursor (Visible Pointer)
-        if (keyCode == modeToggleKeyCode) {
+        if (!isGameInForeground) return
+
+        // Mode Changer hotkey (global OR FPS_VIEW hotkey) toggles VIEW_HIDDEN <-> CURSOR_VISIBLE
+        val viewNode = nodes.firstOrNull { it.componentType == ComponentType.FPS_VIEW }
+        val viewHotkeyLabel = viewNode?.switchMouseHotkey?.takeIf { it.isNotBlank() }
+        val pressedLabel = KeyLabelMapper.labelForKeyCode(keyCode)
+        if (keyCode == modeToggleKeyCode ||
+            (viewHotkeyLabel != null && viewHotkeyLabel.equals(pressedLabel, ignoreCase = true))
+        ) {
             toggleMouseMode()
             return
         }
 
-        val wasHeld = !heldKeys.add(keyCode)
-        if (wasHeld) return
+        val added = heldKeys.add(keyCode)
+        if (!added) return
 
-        // Handle WASD Joystick vector
+        // Left half dedicated to WASD Movement Joystick
         if (isWasdKey(keyCode)) {
-            dispatchJoystickFromHeldKeys()
+            syncJoystickFromHeldKeys()
             return
         }
 
-        // In CURSOR_VISIBLE mode, ignore mouse clicks so user can freely click menus/loot
+        // Ignore mouse fire/ADS while in Cursor Mode so user can tap bags/menus
         if (mouseMode == MouseControlMode.CURSOR_VISIBLE &&
             (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT || keyCode == KeyLabelMapper.CODE_MOUSE_RIGHT)
         ) {
             return
         }
 
-        // Match mapped nodes
-        val currentNodes = nodes
-        currentNodes.forEachIndexed { idx, node ->
-            val labelMatches = node.hotkeyLabel.equals(KeyLabelMapper.labelForKeyCode(keyCode), ignoreCase = true)
+        nodes.forEachIndexed { idx, node ->
+            if (node.componentType == ComponentType.JOYSTICK || node.componentType == ComponentType.FPS_VIEW) {
+                return@forEachIndexed
+            }
+            val labelMatches = node.hotkeyLabel.equals(pressedLabel, ignoreCase = true)
             val codeMatches = node.hotkeyCode != 0 && node.hotkeyCode == keyCode
             if (!codeMatches && !labelMatches) return@forEachIndexed
 
-            // FPS View sensitivity switch check
-            if (node.componentType == ComponentType.AIM_SCOPE) {
-                isScopeSwitched = true
-            }
-            if (node.switchMouseDisplay) {
-                toggleMouseMode()
-            }
+            if (node.componentType == ComponentType.AIM_SCOPE) isScopeSwitched = true
+            if (node.switchMouseDisplay) toggleMouseMode()
 
             val xPx = (node.xRatio * screenWidth).toInt()
             val yPx = (node.yRatio * screenHeight).toInt()
@@ -255,21 +300,24 @@ class GameInputBridge(
                 ComponentType.SWIPE -> {
                     val ex = (node.endXRatio * screenWidth).toInt()
                     val ey = (node.endYRatio * screenHeight).toInt()
-                    if (dispatcher.dispatchSwipe(xPx, yPx, ex, ey, node.swipeDurationMs)) recordInjection()
-                }
-                ComponentType.MACRO -> {
-                    dispatcher.executeMacro(node.macroStepsJson, screenWidth, screenHeight) {
-                        recordInjection()
+                    commandScope.launch {
+                        if (dispatcher.dispatchSwipe(xPx, yPx, ex, ey, node.swipeDurationMs)) recordInjection()
                     }
                 }
-                ComponentType.FPS_VIEW -> toggleMouseMode()
+                ComponentType.MACRO -> {
+                    dispatcher.executeMacro(node.macroStepsJson, screenWidth, screenHeight) { recordInjection() }
+                }
                 else -> {
                     when (node.touchType) {
                         TouchBehaviorType.TAP -> {
-                            if (dispatcher.dispatchTap(xPx, yPx)) recordInjection()
+                            commandScope.launch {
+                                if (dispatcher.dispatchTap(xPx, yPx)) recordInjection()
+                            }
                         }
                         TouchBehaviorType.PRESS -> {
-                            if (dispatcher.dispatchSwipe(xPx, yPx, xPx, yPx, 180)) recordInjection()
+                            commandScope.launch {
+                                if (dispatcher.dispatchSwipe(xPx, yPx, xPx, yPx, 180)) recordInjection()
+                            }
                         }
                         TouchBehaviorType.HOLD -> {
                             val latched = if (latchedHoldNodes.contains(idx)) {
@@ -278,9 +326,17 @@ class GameInputBridge(
                                 latchedHoldNodes.add(idx); true
                             }
                             if (latched) {
-                                if (dispatcher.dispatchSwipe(xPx, yPx, xPx, yPx, 600)) recordInjection()
+                                dispatcher.startLoopTap(
+                                    nodeKey = 10_000L + idx,
+                                    xPx = xPx,
+                                    yPx = yPx,
+                                    intervalMs = 190,
+                                    tapDurationMs = 180,
+                                    maxDurationMs = 0,
+                                    onInjection = { recordInjection() }
+                                )
                             } else {
-                                dispatcher.stopLoopTap(idx.toLong())
+                                dispatcher.stopLoopTap(10_000L + idx)
                             }
                         }
                         TouchBehaviorType.LOOP_TAP -> {
@@ -295,11 +351,11 @@ class GameInputBridge(
                             )
                         }
                         TouchBehaviorType.DOWN_UP_TAP -> {
-                            if (dispatcher.dispatchTap(xPx, yPx)) recordInjection()
+                            commandScope.launch {
+                                if (dispatcher.dispatchTap(xPx, yPx)) recordInjection()
+                            }
                         }
-                        TouchBehaviorType.UP_TRIGGER -> {
-                            // Handled strictly on key UP
-                        }
+                        TouchBehaviorType.UP_TRIGGER -> { /* Strictly on key up */ }
                     }
                 }
             }
@@ -310,28 +366,26 @@ class GameInputBridge(
         heldKeys.remove(keyCode)
 
         if (isWasdKey(keyCode)) {
-            if (heldKeys.any { isWasdKey(it) }) {
-                dispatchJoystickFromHeldKeys()
-            }
+            syncJoystickFromHeldKeys()
             return
         }
 
+        val upLabel = KeyLabelMapper.labelForKeyCode(keyCode)
         nodes.forEachIndexed { idx, node ->
-            val labelMatches = node.hotkeyLabel.equals(KeyLabelMapper.labelForKeyCode(keyCode), ignoreCase = true)
+            val labelMatches = node.hotkeyLabel.equals(upLabel, ignoreCase = true)
             val codeMatches = node.hotkeyCode != 0 && node.hotkeyCode == keyCode
             if (!codeMatches && !labelMatches) return@forEachIndexed
 
-            if (node.componentType == ComponentType.AIM_SCOPE) {
-                isScopeSwitched = false
-            }
-
+            if (node.componentType == ComponentType.AIM_SCOPE) isScopeSwitched = false
             if (node.touchType == TouchBehaviorType.LOOP_TAP && node.loopMaxDurationMs == 0) {
                 dispatcher.stopLoopTap(idx.toLong())
             }
             if (node.touchType == TouchBehaviorType.UP_TRIGGER || node.touchType == TouchBehaviorType.DOWN_UP_TAP) {
                 val xPx = (node.xRatio * screenWidth).toInt()
                 val yPx = (node.yRatio * screenHeight).toInt()
-                if (dispatcher.dispatchTap(xPx, yPx)) recordInjection()
+                commandScope.launch {
+                    if (dispatcher.dispatchTap(xPx, yPx)) recordInjection()
+                }
             }
         }
     }
@@ -342,52 +396,104 @@ class GameInputBridge(
             code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
             code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
 
-    private fun dispatchJoystickFromHeldKeys() {
-        val joy = nodes.firstOrNull { it.componentType == ComponentType.JOYSTICK } ?: return
+    private fun syncJoystickFromHeldKeys() {
         var vx = 0f
         var vy = 0f
         if (heldKeys.contains(KeyEvent.KEYCODE_W) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_UP)) vy -= 1f
         if (heldKeys.contains(KeyEvent.KEYCODE_S) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_DOWN)) vy += 1f
         if (heldKeys.contains(KeyEvent.KEYCODE_A) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_LEFT)) vx -= 1f
         if (heldKeys.contains(KeyEvent.KEYCODE_D) || heldKeys.contains(KeyEvent.KEYCODE_DPAD_RIGHT)) vx += 1f
-        if (vx == 0f && vy == 0f) return
 
-        val mag = kotlin.math.sqrt(vx * vx + vy * vy)
-        val nx = vx / mag
-        val ny = vy / mag
-        val cx = (joy.xRatio * screenWidth).toInt()
-        val cy = (joy.yRatio * screenHeight).toInt()
-        val throwPx = (joy.radiusDp * 2.6f).toInt().coerceIn(70, 220)
-        val tx = (cx + nx * throwPx).toInt().coerceIn(0, screenWidth)
-        val ty = (cy + ny * throwPx).toInt().coerceIn(0, screenHeight)
-        if (dispatcher.dispatchSwipe(cx, cy, tx, ty, 240)) {
-            recordInjection()
+        if (vx == 0f && vy == 0f) {
+            dispatcher.stopJoystick()
+            return
         }
+
+        // Left half of the screen is dedicated to WASD Joystick
+        val joy = nodes.firstOrNull { it.componentType == ComponentType.JOYSTICK }
+        val centerXRatio = (joy?.xRatio ?: 0.17f).coerceIn(0.06f, 0.45f)
+        val centerYRatio = (joy?.yRatio ?: 0.72f).coerceIn(0.20f, 0.90f)
+        val cx = (centerXRatio * screenWidth).toInt()
+        val cy = (centerYRatio * screenHeight).toInt()
+        val throwPx = ((joy?.radiusDp ?: 42f) * 2.8f).toInt().coerceIn(85, 240)
+
+        val mag = sqrt(vx * vx + vy * vy)
+        val tx = (cx + (vx / mag) * throwPx).toInt().coerceIn(10, (screenWidth * 0.49f).toInt())
+        val ty = (cy + (vy / mag) * throwPx).toInt().coerceIn(10, screenHeight - 10)
+
+        dispatcher.updateJoystickVector(cx, cy, tx, ty, active = true) { recordInjection() }
+    }
+
+    /**
+     * Right half of the screen is strictly used for camera look/aim!
+     * Even if the user places the "VIEW" icon on the LEFT half of the screen,
+     * its simulated camera drag anchor automatically routes to the safe RIGHT half zone.
+     */
+    private fun rightHalfAnchor(): Pair<Float, Float> {
+        val viewNode = nodes.firstOrNull { it.componentType == ComponentType.FPS_VIEW }
+        val rawX = viewNode?.xRatio ?: 0.72f
+        val safeRightXRatio = if (rawX < 0.52f) 0.72f else rawX.coerceIn(0.54f, 0.88f)
+        val safeYRatio = (viewNode?.yRatio ?: 0.46f).coerceIn(0.22f, 0.78f)
+        return (safeRightXRatio * screenWidth) to (safeYRatio * screenHeight)
+    }
+
+    private fun resetAimAnchor() {
+        val (ax, ay) = rightHalfAnchor()
+        aimAnchorX = ax
+        aimAnchorY = ay
+        aimAnchorInitialized = true
     }
 
     private fun flushMouseLookIfReady() {
+        if (!isGameInForeground || mouseMode != MouseControlMode.VIEW_HIDDEN) return
         val now = System.currentTimeMillis()
-        if (now - lastLookFlushMs < 24L) return
-        if (abs(pendingRelX) < 1 && abs(pendingRelY) < 1) return
+        if (now - lastLookFlushMs < 18L) return
         val dx = pendingRelX
         val dy = pendingRelY
+        if (abs(dx) < 1 && abs(dy) < 1) return
         pendingRelX = 0
         pendingRelY = 0
         lastLookFlushMs = now
 
+        if (!aimAnchorInitialized) resetAimAnchor()
+
         val viewNode = nodes.firstOrNull { it.componentType == ComponentType.FPS_VIEW }
-        val sensX = if (isScopeSwitched) (viewNode?.switchedSensitivityX ?: 250) else (viewNode?.sensitivityX ?: 110)
-        val sensY = if (isScopeSwitched) (viewNode?.switchedSensitivityY ?: 250) else (viewNode?.sensitivityY ?: 110)
-        val anchorX = ((viewNode?.xRatio ?: 0.68f) * screenWidth).toInt()
-        val anchorY = ((viewNode?.yRatio ?: 0.45f) * screenHeight).toInt()
+        val sensX = if (isScopeSwitched) (viewNode?.switchedSensitivityX ?: 260) else (viewNode?.sensitivityX ?: 110)
+        val sensY = if (isScopeSwitched) (viewNode?.switchedSensitivityY ?: 260) else (viewNode?.sensitivityY ?: 110)
 
-        val scaleX = sensX / 100f
-        val scaleY = sensY / 100f
-        val targetX = (anchorX + dx * scaleX).toInt().coerceIn(10, screenWidth - 10)
-        val targetY = (anchorY + dy * scaleY).toInt().coerceIn(10, screenHeight - 10)
+        val stepX = dx * (sensX / 100f) * 1.6f
+        val stepY = dy * (sensY / 100f) * 1.6f
 
-        if (dispatcher.dispatchSwipe(anchorX, anchorY, targetX, targetY, 20)) {
-            recordInjection()
+        val minX = screenWidth * 0.52f
+        val maxX = screenWidth * 0.96f
+        val minY = screenHeight * 0.12f
+        val maxY = screenHeight * 0.88f
+
+        var startX = aimAnchorX
+        var startY = aimAnchorY
+        var endX = startX + stepX
+        var endY = startY + stepY
+
+        // Soft re-center inside right-half zone before hitting edges so camera never freezes
+        if (endX < minX || endX > maxX || endY < minY || endY > maxY) {
+            val (rx, ry) = rightHalfAnchor()
+            startX = rx
+            startY = ry
+            endX = (startX + stepX).coerceIn(minX, maxX)
+            endY = (startY + stepY).coerceIn(minY, maxY)
+        }
+
+        aimAnchorX = endX
+        aimAnchorY = endY
+
+        val sx = startX.toInt()
+        val sy = startY.toInt()
+        val ex = endX.toInt()
+        val ey = endY.toInt()
+        commandScope.launch {
+            if (dispatcher.dispatchSwipe(sx, sy, ex, ey, 16)) {
+                recordInjection()
+            }
         }
     }
 

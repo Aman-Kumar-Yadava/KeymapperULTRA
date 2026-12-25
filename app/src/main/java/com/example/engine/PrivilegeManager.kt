@@ -280,6 +280,51 @@ class PrivilegeManager(private val context: Context) {
         }
     }
 
+    /**
+     * Runs a short one-shot privileged shell command and returns its stdout (used to query
+     * the current foreground app package via `dumpsys` without interfering with the input pipe).
+     */
+    fun readPrivilegedCommandOutput(command: String, timeoutMs: Long = 1500L): String? {
+        val proc = when (_status.value.activeEngine) {
+            ActiveEngineState.ROOT_READY -> {
+                runCatching {
+                    ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+                }.getOrNull()
+            }
+            ActiveEngineState.SHIZUKU_READY -> {
+                openShizukuProcess(arrayOf("sh", "-c", command))
+            }
+            else -> null
+        } ?: return null
+
+        return runCatching {
+            val sb = StringBuilder()
+            val reader = BufferedReader(InputStreamReader(proc.inputStream))
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < deadline) {
+                while (reader.ready()) {
+                    val line = reader.readLine() ?: break
+                    sb.append(line).append('\n')
+                }
+                val exited = runCatching {
+                    proc.exitValue()
+                    true
+                }.getOrDefault(false)
+                if (exited) {
+                    while (reader.ready()) {
+                        val line = reader.readLine() ?: break
+                        sb.append(line).append('\n')
+                    }
+                    break
+                }
+                Thread.sleep(25L)
+            }
+            runCatching { reader.close() }
+            runCatching { proc.destroy() }
+            sb.toString().trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
     @Synchronized
     fun executeRootCommand(command: String): Boolean {
         if (!_status.value.rootGranted) return false

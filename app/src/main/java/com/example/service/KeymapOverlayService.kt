@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
@@ -42,13 +43,17 @@ import com.example.data.model.TouchBehaviorType
 import com.example.engine.KeyLabelMapper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class KeymapOverlayService : Service() {
@@ -119,9 +124,13 @@ class KeymapOverlayService : Service() {
     private var hidePointerInViewMode: Boolean = true
     private var toggleModeKeyCode: Int = KeyLabelMapper.CODE_MOUSE_MIDDLE
     private var toggleModeKeyLabel: String = "Mouse-M"
-    private var currentMouseMode: MouseControlMode = MouseControlMode.CURSOR_VISIBLE
+    private var currentMouseMode: MouseControlMode = MouseControlMode.VIEW_HIDDEN
     private var isEditMode: Boolean = false
+    private var isTargetAppVisible: Boolean = false
+    private var launchGraceUntilMs: Long = 0L
+    private var foregroundWatcherJob: Job? = null
     private var workingNodes: MutableList<KeyNode> = mutableListOf()
+    private val pkgRegex = Regex("""\b([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)/[A-Za-z0-9_.$]+""")
 
     override fun onCreate() {
         super.onCreate()
@@ -144,7 +153,11 @@ class KeymapOverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_EDIT -> {
-                if (isEditMode) exitEditMode(save = true) else enterEditMode()
+                if (isEditMode) {
+                    exitEditMode(save = true)
+                } else if (isTargetAppVisible) {
+                    enterEditMode()
+                }
                 return START_STICKY
             }
             ACTION_TOGGLE_MOUSE_MODE -> {
@@ -161,6 +174,8 @@ class KeymapOverlayService : Service() {
         currentProfileId = intent?.getLongExtra(EXTRA_PROFILE_ID, 0L) ?: currentProfileId
         currentGameName = intent?.getStringExtra(EXTRA_GAME_NAME) ?: currentGameName
         currentGamePkg = intent?.getStringExtra(EXTRA_GAME_PKG) ?: currentGamePkg
+        launchGraceUntilMs = System.currentTimeMillis() + 3500L
+        isTargetAppVisible = true
 
         startForegroundNotification()
         _isRunning.value = true
@@ -170,7 +185,7 @@ class KeymapOverlayService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundNotification() {
+    private fun buildNotification(statusText: String): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this, 0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -192,10 +207,10 @@ class KeymapOverlayService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+        return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_keyforge_logo)
             .setContentTitle(getString(R.string.overlay_notif_title) + " • " + currentGameName)
-            .setContentText("Bubble to edit map • $toggleModeKeyLabel toggles View/Cursor mode")
+            .setContentText(statusText)
             .setContentIntent(openAppIntent)
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -203,7 +218,10 @@ class KeymapOverlayService : Service() {
             .addAction(0, getString(R.string.overlay_action_edit), editIntent)
             .addAction(0, getString(R.string.overlay_action_stop), stopIntent)
             .build()
+    }
 
+    private fun startForegroundNotification() {
+        val notification = buildNotification("Starting $currentGameName… • $toggleModeKeyLabel toggles View/Cursor")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -215,12 +233,22 @@ class KeymapOverlayService : Service() {
         }
     }
 
+    private fun updateNotification(statusText: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(NOTIFICATION_ID, buildNotification(statusText))
+    }
+
     private fun loadProfileAndStartBridge() {
         serviceScope.launch {
             val prefs = app.container.settingsStore.preferencesFlow.first()
             hidePointerInViewMode = prefs.hideMousePointerInViewMode
             toggleModeKeyCode = prefs.mouseModeToggleHotkeyCode
             toggleModeKeyLabel = prefs.mouseModeToggleHotkeyLabel
+            currentMouseMode = if (hidePointerInViewMode) {
+                MouseControlMode.VIEW_HIDDEN
+            } else {
+                MouseControlMode.CURSOR_VISIBLE
+            }
 
             val profile = if (currentProfileId > 0L) {
                 app.container.repository.getProfileWithNodes(currentProfileId)
@@ -232,13 +260,97 @@ class KeymapOverlayService : Service() {
             }
 
             syncInputBridge()
+            app.container.inputBridge.setMouseMode(currentMouseMode)
+            app.container.inputBridge.setGameInForeground(isTargetAppVisible)
             if (prefs.enableEvdevCapture) {
                 app.container.inputBridge.startCapture()
             }
 
+            if (isTargetAppVisible) {
+                showHudOverlay()
+                showFloatingBubble()
+                applyMouseMode(currentMouseMode)
+            }
+            startForegroundWatcher()
+        }
+    }
+
+    private fun startForegroundWatcher() {
+        foregroundWatcherJob?.cancel()
+        if (currentGamePkg.isBlank()) return
+        foregroundWatcherJob = serviceScope.launch {
+            while (isActive) {
+                val fgPkg = withContext(Dispatchers.IO) { queryForegroundPackage() }
+                if (!fgPkg.isNullOrBlank()) {
+                    val matchesGame = fgPkg == currentGamePkg
+                    if (matchesGame) {
+                        launchGraceUntilMs = 0L
+                        if (!isTargetAppVisible) {
+                            setOverlaysVisibleForTargetGame(true)
+                        }
+                    } else if (System.currentTimeMillis() >= launchGraceUntilMs) {
+                        if (isTargetAppVisible) {
+                            setOverlaysVisibleForTargetGame(false)
+                        }
+                    }
+                }
+                delay(600L)
+            }
+        }
+    }
+
+    private fun queryForegroundPackage(): String? {
+        // Query topResumedActivity / mResumedActivity / mFocusedApp (NOT mCurrentFocus, which can
+        // transiently match our own pointer-capture overlay window).
+        val actOut = app.container.privilegeManager.readPrivilegedCommandOutput(
+            "dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'"
+        )
+        extractPackage(actOut)?.let { return it }
+
+        val winOut = app.container.privilegeManager.readPrivilegedCommandOutput(
+            "dumpsys window windows | grep -E 'mFocusedApp'"
+        )
+        return extractPackage(winOut)
+    }
+
+    private fun extractPackage(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val candidates = pkgRegex.findAll(raw).map { it.groupValues[1] }.toList()
+        if (candidates.isEmpty()) return null
+        // Prefer the target game if listed alongside another task line, otherwise take first resumed package.
+        return candidates.firstOrNull { it == currentGamePkg } ?: candidates.first()
+    }
+
+    private fun setOverlaysVisibleForTargetGame(visible: Boolean) {
+        isTargetAppVisible = visible
+        app.container.inputBridge.setGameInForeground(visible)
+        if (!visible) {
+            if (isEditMode) {
+                exitEditMode(save = true)
+            }
+            hideAllGameOverlays()
+            updateNotification("Paused • switch back to $currentGameName")
+        } else {
             showHudOverlay()
             showFloatingBubble()
+            applyMouseMode(currentMouseMode)
+            updateNotification("Active • $currentGameName ($toggleModeKeyLabel toggles View/Cursor)")
         }
+    }
+
+    private fun hideAllGameOverlays() {
+        removeViewSafe(bubbleView)
+        bubbleView = null
+        removeViewSafe(quickMenuView)
+        quickMenuView = null
+        removeViewSafe(hudOverlayView)
+        hudOverlayView = null
+        removeViewSafe(crosshairView)
+        crosshairView = null
+        removeViewSafe(pointerCatcherView)
+        pointerCatcherView = null
+        removeViewSafe(editOverlayView)
+        editOverlayView = null
     }
 
     private fun syncInputBridge() {
@@ -253,7 +365,7 @@ class KeymapOverlayService : Service() {
 
     private fun applyMouseMode(mode: MouseControlMode) {
         currentMouseMode = mode
-        if (mode == MouseControlMode.VIEW_HIDDEN && hidePointerInViewMode && !isEditMode) {
+        if (isTargetAppVisible && mode == MouseControlMode.VIEW_HIDDEN && hidePointerInViewMode && !isEditMode) {
             showPointerHiddenCatcher()
             showCenterCrosshair()
         } else {
@@ -371,7 +483,7 @@ class KeymapOverlayService : Service() {
 
     private fun showHudOverlay() {
         removeViewSafe(hudOverlayView)
-        if (!showLabels) {
+        if (!showLabels || !isTargetAppVisible) {
             hudOverlayView = null
             return
         }
@@ -407,7 +519,7 @@ class KeymapOverlayService : Service() {
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingBubble() {
-        if (bubbleView != null) return
+        if (bubbleView != null || !isTargetAppVisible) return
         val sizePx = dp(48f)
         val bubble = FrameLayout(this).apply {
             contentDescription = getString(R.string.cd_floating_bubble)
@@ -508,11 +620,12 @@ class KeymapOverlayService : Service() {
         panel.addView(title)
 
         val statusTv = TextView(this).apply {
-            val statusColor = if (diag.isCapturing) "#FF10B981" else "#FFF59E0B"
+            val statusColor = if (isTargetAppVisible && diag.isCapturing) "#FF10B981" else "#FFF59E0B"
             setTextColor(Color.parseColor(statusColor))
             textSize = 11f
             setPadding(0, dp(3f), 0, dp(6f))
-            text = "Engine: ${diag.backendName} • In: ${diag.eventsCaptured} • Out: ${diag.injectionsSent}\n${diag.lastRawEvent}"
+            val fgState = if (isTargetAppVisible) "Active" else "Paused"
+            text = "Game: $fgState • ${diag.backendName} • In:${diag.eventsCaptured} Out:${diag.injectionsSent}\n${diag.lastRawEvent}"
         }
         panel.addView(statusTv)
 
@@ -598,6 +711,38 @@ class KeymapOverlayService : Service() {
             isFocusable = true
             isFocusableInTouchMode = true
         }
+
+        // Half-screen guide divider (LEFT: WASD / RIGHT: VIEW AIM)
+        val divider = View(this).apply {
+            setBackgroundColor(Color.parseColor("#5538BDF8"))
+        }
+        root.addView(
+            divider,
+            FrameLayout.LayoutParams(dp(1.5f), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER_HORIZONTAL)
+        )
+        val leftHint = TextView(this).apply {
+            text = "LEFT HALF: WASD"
+            setTextColor(Color.parseColor("#AA7DD3FC"))
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(14f), dp(8f), dp(10f), dp(12f))
+        }
+        root.addView(
+            leftHint,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START)
+        )
+        val rightHint = TextView(this).apply {
+            text = "RIGHT HALF: VIEW AIM"
+            setTextColor(Color.parseColor("#AA7DD3FC"))
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10f), dp(8f), dp(14f), dp(12f))
+        }
+        root.addView(
+            rightHint,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
+        )
+
         val canvasLayer = FrameLayout(this)
         root.addView(canvasLayer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
@@ -1007,30 +1152,55 @@ class KeymapOverlayService : Service() {
             }
         }
         syncInputBridge()
-        showHudOverlay()
+        if (isTargetAppVisible) {
+            showHudOverlay()
+            applyMouseMode(currentMouseMode)
+        }
     }
 
     private fun createKeyNodeView(node: KeyNode, interactive: Boolean): View {
-        val strokeHex = when (node.colorTag) {
-            NodeColorTag.CYAN -> "#FF38BDF8"
-            NodeColorTag.INDIGO -> "#FF7B88FF"
-            NodeColorTag.MAGENTA -> "#FFD946EF"
-            NodeColorTag.EMERALD -> "#FF10B981"
-            NodeColorTag.AMBER -> "#FFF59E0B"
+        val isViewNode = node.componentType == ComponentType.FPS_VIEW
+        val strokeHex = when {
+            isViewNode -> "#FF38BDF8"
+            node.colorTag == NodeColorTag.CYAN -> "#FF38BDF8"
+            node.colorTag == NodeColorTag.INDIGO -> "#FF7B88FF"
+            node.colorTag == NodeColorTag.MAGENTA -> "#FFD946EF"
+            node.colorTag == NodeColorTag.EMERALD -> "#FF10B981"
+            else -> "#FFF59E0B"
         }
-        val fillHex = if (node.colorTag == NodeColorTag.MAGENTA) "#B3A21CAF" else "#A6161D42"
+        val fillHex = when {
+            isViewNode -> "#CC3743B5"
+            node.colorTag == NodeColorTag.MAGENTA -> "#B3A21CAF"
+            else -> "#A6161D42"
+        }
 
         return TextView(this).apply {
             val suffix = if (interactive) "\n⚙" else ""
-            val main = if (node.componentType == ComponentType.JOYSTICK) "WASD" else node.hotkeyLabel.ifBlank { node.label }
+            val main = when (node.componentType) {
+                ComponentType.JOYSTICK -> "WASD"
+                ComponentType.FPS_VIEW -> if (node.xRatio < 0.52f) "VIEW\n→R" else "VIEW"
+                else -> node.hotkeyLabel.ifBlank { node.label }
+            }
             text = main + suffix
             setTextColor(Color.WHITE)
-            textSize = if (node.componentType == ComponentType.JOYSTICK) 10f else 9.5f
+            typeface = if (isViewNode || node.componentType == ComponentType.JOYSTICK) {
+                Typeface.DEFAULT_BOLD
+            } else {
+                Typeface.DEFAULT
+            }
+            textSize = when (node.componentType) {
+                ComponentType.FPS_VIEW -> if (node.xRatio < 0.52f) 10f else 11.5f
+                ComponentType.JOYSTICK -> 10.5f
+                else -> 9.5f
+            }
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor(fillHex))
-                setStroke(dp(if (interactive) 2f else 1.5f), Color.parseColor(strokeHex))
+                setStroke(
+                    dp(if (interactive || isViewNode) 2f else 1.5f),
+                    Color.parseColor(if (isViewNode && interactive) "#FFFFFFFF" else strokeHex)
+                )
             }
         }
     }
@@ -1057,16 +1227,14 @@ class KeymapOverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        foregroundWatcherJob?.cancel()
+        foregroundWatcherJob = null
+        isTargetAppVisible = false
         _isRunning.value = false
         _activeGameName.value = ""
         app.container.onMouseModeCallback = null
         app.container.inputBridge.stopCapture()
-        removeViewSafe(bubbleView)
-        removeViewSafe(quickMenuView)
-        removeViewSafe(hudOverlayView)
-        removeViewSafe(crosshairView)
-        removeViewSafe(pointerCatcherView)
-        removeViewSafe(editOverlayView)
+        hideAllGameOverlays()
         serviceScope.cancel()
     }
 }
