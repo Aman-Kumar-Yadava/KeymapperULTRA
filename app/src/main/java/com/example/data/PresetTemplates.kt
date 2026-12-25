@@ -31,7 +31,8 @@ object PresetTemplates {
             KeyNode(
                 componentType = ComponentType.FPS_VIEW,
                 label = "View",
-                hotkeyLabel = "Mouse-M",
+                hotkeyCode = -8,
+                hotkeyLabel = "Mouse-Move",
                 xRatio = 0.68f,
                 yRatio = 0.44f,
                 radiusDp = 30f,
@@ -215,7 +216,8 @@ object PresetTemplates {
             KeyNode(
                 componentType = ComponentType.FPS_VIEW,
                 label = "View",
-                hotkeyLabel = "Ctrl",
+                hotkeyCode = -8,
+                hotkeyLabel = "Mouse-Move",
                 xRatio = 0.66f,
                 yRatio = 0.45f,
                 radiusDp = 30f,
@@ -373,7 +375,8 @@ object PresetTemplates {
             KeyNode(
                 componentType = ComponentType.FPS_VIEW,
                 label = "View",
-                hotkeyLabel = "Mouse-M",
+                hotkeyCode = -8,
+                hotkeyLabel = "Mouse-Move",
                 xRatio = 0.67f,
                 yRatio = 0.44f,
                 radiusDp = 30f,

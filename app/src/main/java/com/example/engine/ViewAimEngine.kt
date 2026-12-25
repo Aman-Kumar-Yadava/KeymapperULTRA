@@ -35,6 +35,7 @@ data class ViewStepResult(
  */
 class ViewAimEngine {
 
+    private val lock = Any()
     private var screenWidth: Int = 2400
     private var screenHeight: Int = 1080
     private var anchorX: Float = 1728f
@@ -51,28 +52,35 @@ class ViewAimEngine {
         configureFromConfig(screenWidth, screenHeight, resolved)
     }
 
-    fun configureFromConfig(screenWidth: Int, screenHeight: Int, config: FpsViewConfig?) {
+    fun configureFromConfig(screenWidth: Int, screenHeight: Int, config: FpsViewConfig?) = synchronized(lock) {
         this.screenWidth = screenWidth.coerceAtLeast(100)
         this.screenHeight = screenHeight.coerceAtLeast(100)
         this.viewConfig = config
-        resetAnchor()
+        resetAnchorLocked()
     }
 
-    fun accumulateDelta(dx: Float, dy: Float) {
+    fun accumulateDelta(dx: Float, dy: Float) = synchronized(lock) {
+        if (!dx.isFinite() || !dy.isFinite()) return@synchronized
         pendingRelX += dx
         pendingRelY += dy
     }
 
-    fun clearPendingDeltas() {
+    fun clearPendingDeltas() = synchronized(lock) {
         pendingRelX = 0f
         pendingRelY = 0f
         smoothedDx = 0f
         smoothedDy = 0f
     }
 
-    fun hasPendingDelta(): Boolean = abs(pendingRelX) >= 0.5f || abs(pendingRelY) >= 0.5f
+    fun hasPendingDelta(): Boolean = synchronized(lock) {
+        abs(pendingRelX) >= 0.5f || abs(pendingRelY) >= 0.5f
+    }
 
-    fun frameBounds(): ViewFrameBounds {
+    fun frameBounds(): ViewFrameBounds = synchronized(lock) {
+        frameBoundsLocked()
+    }
+
+    private fun frameBoundsLocked(): ViewFrameBounds {
         val cfg = viewConfig
         return if (cfg != null && cfg.customViewFrame) {
             val l = cfg.viewFrameLeft.coerceIn(0.05f, 0.85f)
@@ -95,9 +103,13 @@ class ViewAimEngine {
         }
     }
 
-    fun defaultAnchor(): Pair<Float, Float> {
+    fun defaultAnchor(): Pair<Float, Float> = synchronized(lock) {
+        defaultAnchorLocked()
+    }
+
+    private fun defaultAnchorLocked(): Pair<Float, Float> {
         val cfg = viewConfig
-        val bounds = frameBounds()
+        val bounds = frameBoundsLocked()
         val rawX = cfg?.anchorXRatio ?: 0.72f
         val safeXRatio = if (cfg?.customViewFrame == true) {
             rawX.coerceIn((bounds.minX / screenWidth) + 0.02f, (bounds.maxX / screenWidth) - 0.02f)
@@ -112,8 +124,12 @@ class ViewAimEngine {
         return (safeXRatio * screenWidth) to (safeYRatio * screenHeight)
     }
 
-    fun resetAnchor() {
-        val (ax, ay) = defaultAnchor()
+    fun resetAnchor() = synchronized(lock) {
+        resetAnchorLocked()
+    }
+
+    private fun resetAnchorLocked() {
+        val (ax, ay) = defaultAnchorLocked()
         anchorX = ax
         anchorY = ay
         smoothedDx = 0f
@@ -128,14 +144,14 @@ class ViewAimEngine {
         sensitivitySwitched: Boolean,
         overrideSensX: Int? = null,
         overrideSensY: Int? = null
-    ): ViewStepResult? {
+    ): ViewStepResult? = synchronized(lock) {
         val rawDx0 = pendingRelX
         val rawDy0 = pendingRelY
-        if (abs(rawDx0) < 0.5f && abs(rawDy0) < 0.5f) return null
+        if (abs(rawDx0) < 0.5f && abs(rawDy0) < 0.5f) return@synchronized null
         pendingRelX = 0f
         pendingRelY = 0f
 
-        if (!initialized) resetAnchor()
+        if (!initialized) resetAnchorLocked()
 
         val cfg = viewConfig
         val rawDx = if (cfg?.invertX == true) -rawDx0 else rawDx0
@@ -182,8 +198,8 @@ class ViewAimEngine {
             stepY = targetDy
         }
 
-        val bounds = frameBounds()
-        val preventFreeze = cfg?.preventViewFreeze == true
+        val bounds = frameBoundsLocked()
+        val preventFreeze = cfg?.preventViewFreeze != false
         val margin = if (preventFreeze) 24f else 0f
 
         val startX = anchorX
@@ -199,8 +215,8 @@ class ViewAimEngine {
             endY > bounds.maxY - margin
 
         if (outOfBounds) {
-            if (preventFreeze || cfg?.onlyReleaseAtEdge != true) {
-                val (rx, ry) = defaultAnchor()
+            if (preventFreeze || cfg.onlyReleaseAtEdge != true) {
+                val (rx, ry) = defaultAnchorLocked()
                 val newEndX = (rx + stepX).coerceIn(bounds.minX, bounds.maxX)
                 val newEndY = (ry + stepY).coerceIn(bounds.minY, bounds.maxY)
                 anchorX = newEndX
@@ -208,7 +224,7 @@ class ViewAimEngine {
                 needsReanchor = true
                 clamped = newEndX == bounds.minX || newEndX == bounds.maxX ||
                     newEndY == bounds.minY || newEndY == bounds.maxY
-                return ViewStepResult(
+                return@synchronized ViewStepResult(
                     anchorX = rx,
                     anchorY = ry,
                     endX = newEndX,
@@ -225,7 +241,7 @@ class ViewAimEngine {
 
         anchorX = endX
         anchorY = endY
-        return ViewStepResult(
+        ViewStepResult(
             anchorX = startX,
             anchorY = startY,
             endX = endX,

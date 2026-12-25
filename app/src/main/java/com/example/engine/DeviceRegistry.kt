@@ -148,18 +148,39 @@ class DeviceRegistry(
         fun parseGeteventP(output: String?): Map<String, String> {
             if (output.isNullOrBlank()) return emptyMap()
             val result = LinkedHashMap<String, String>()
+            val relBackedNames = HashSet<String>()
             var currentPath: String? = null
+            var currentName: String? = null
+            var currentHasRel = false
+
+            fun flushCurrent() {
+                val path = currentPath ?: return
+                val name = currentName ?: return
+                if (!result.containsKey(name) || (currentHasRel && !relBackedNames.contains(name))) {
+                    result[name] = path
+                    if (currentHasRel) relBackedNames.add(name)
+                }
+            }
+
             output.lineSequence().forEach { line ->
                 val addMatch = addDeviceRegex.find(line)
                 if (addMatch != null) {
+                    flushCurrent()
                     currentPath = addMatch.groupValues[1]
+                    currentName = null
+                    currentHasRel = false
                     return@forEach
                 }
                 val nameMatch = nameRegex.find(line)
                 if (nameMatch != null && currentPath != null) {
-                    result[nameMatch.groupValues[1].trim()] = currentPath!!
+                    currentName = nameMatch.groupValues[1].trim()
+                    return@forEach
+                }
+                if (currentPath != null && (line.contains("REL_X") || line.contains("REL_Y") || line.contains("0002 : 0000"))) {
+                    currentHasRel = true
                 }
             }
+            flushCurrent()
             return result
         }
     }

@@ -350,4 +350,116 @@ class GameInputBridgeConcurrencyTest {
         bridge.setHidePointerInViewMode(true)
         assertTrue("Re-enabling hide pointer must send PI 0 immediately", sink.commands.contains("PI 0"))
     }
+
+    @Test
+    fun legacyToggleKeyOnFpsViewNodeDoesNotBlockFreeMouseMovement() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        // Simulate an older saved profile where hotkeyCode/hotkeyLabel held the mode-toggle key ("Mouse-M" / "L-Ctrl").
+        val legacyViewNode = KeyNode(
+            id = 3L,
+            componentType = ComponentType.FPS_VIEW,
+            label = "View",
+            hotkeyCode = KeyLabelMapper.CODE_MOUSE_MIDDLE,
+            hotkeyLabel = "Mouse-M",
+            switchMouseHotkey = "Mouse-M",
+            xRatio = 0.68f,
+            yRatio = 0.44f
+        )
+        bridge.updateMapping(listOf(legacyViewNode), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event4: EV_REL REL_X 00000014")
+        bridge.processEvdevLine("/dev/input/event4: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        assertNotNull("Legacy View node must still steer camera on free mouse movement", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+    }
+
+    @Test
+    fun comboReceiverSynDroppedDuringViewModePreservesHeldWasd() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val nodes = listOf(
+            KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+            KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.72f, yRatio = 0.50f)
+        )
+        bridge.updateMapping(nodes, 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Both keyboard and mouse events arrive from the same 2.4GHz combo dongle (/dev/input/event5)
+        bridge.processEvdevLine("/dev/input/event5: EV_KEY KEY_W DOWN")
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event5: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event5: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        bridge.processEvdevLine("/dev/input/event5: EV_SYN SYN_DROPPED 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        assertTrue("W must stay held on combo dongle SYN_DROPPED during VIEW_LOCKED", bridge.keyboardState.isHeld(KeyEvent.KEYCODE_W))
+        assertNotNull("WASD Slot 0 must remain active", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNull("View Slot 1 should cleanly re-anchor", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+    }
+
+    @Test
+    fun evAbsAndTrailingFlushDriveViewWithoutWaitingForScreenEdge() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        bridge.updateMapping(
+            listOf(KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.72f, yRatio = 0.50f)),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // First ABS sample initializes baseline; second ABS sample moves camera immediately without SYN_REPORT
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event6: EV_ABS ABS_X 00000200")
+        bridge.processEvdevLine("/dev/input/event6: EV_ABS ABS_X 00000220")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull("EV_ABS delta must drive View slot immediately", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Delta inside 4ms throttle window must flush via trailing timer
+        val movesBefore = sink.commands.count { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
+        nowMs = 121L
+        bridge.processEvdevLine("/dev/input/event6: EV_REL REL_X 00000018")
+        nowMs = 126L
+        testDispatcher.scheduler.advanceTimeBy(10L)
+        testDispatcher.scheduler.runCurrent()
+        val movesAfter = sink.commands.count { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
+        assertTrue("Trailing flush must deliver delta after throttle window", movesAfter > movesBefore)
+    }
+
+    @Test
+    fun presetTemplatesAndCatalogDefaultFpsViewToMouseMove() {
+        val ffView = com.example.data.PresetTemplates.freeFirePreset.nodes.first { it.componentType == ComponentType.FPS_VIEW }
+        val pubgView = com.example.data.PresetTemplates.pubgPreset.nodes.first { it.componentType == ComponentType.FPS_VIEW }
+        val codView = com.example.data.PresetTemplates.codPreset.nodes.first { it.componentType == ComponentType.FPS_VIEW }
+        val catView = com.example.data.BattlegroundButtonCatalog.items.first { it.componentType == ComponentType.FPS_VIEW }
+
+        assertEquals(KeyLabelMapper.CODE_MOUSE_MOVE, ffView.hotkeyCode)
+        assertEquals(KeyLabelMapper.CODE_MOUSE_MOVE, pubgView.hotkeyCode)
+        assertEquals(KeyLabelMapper.CODE_MOUSE_MOVE, codView.hotkeyCode)
+        assertEquals(KeyLabelMapper.CODE_MOUSE_MOVE, catView.defaultHotkeyCode)
+    }
 }

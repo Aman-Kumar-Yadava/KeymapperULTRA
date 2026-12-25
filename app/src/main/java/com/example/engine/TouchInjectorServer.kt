@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.hardware.input.InputManager
 import android.os.IBinder
 import android.os.Looper
+import android.os.Parcel
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
@@ -51,15 +52,21 @@ object TouchInjectorServer {
     private var injectMethod: Method? = null
     private var consecutiveFailures = 0
 
-    // Cursor suppression state & cached working strategy for zero-overhead re-assertion
+    // Cursor suppression state & cached working strategy kept on a dedicated background thread
+    // so Binder IPC NEVER stalls multitouch WASD or FPS View injection inside emitEvent().
+    @Volatile
     private var cursorHideRequested = false
-    private var lastCursorAssertMs = 0L
+    @Volatile
     private var activeHideStrategy: (() -> Boolean)? = null
+    private var cursorKeeperThread: Thread? = null
     private var invisiblePointerIcon: PointerIcon? = null
+    private var nullTypePointerIcon: PointerIcon? = null
+    private var lastActionWasUp = false
 
-    private fun nextEventTime(): Long {
+    private fun nextEventTime(forceBump: Boolean = false): Long {
         val now = SystemClock.uptimeMillis()
-        val safe = if (now < lastEventTime) lastEventTime else now
+        val minAllowed = if (forceBump) lastEventTime + 1L else lastEventTime
+        val safe = if (now < minAllowed) minAllowed else now
         lastEventTime = safe
         return safe
     }
@@ -150,6 +157,52 @@ object TouchInjectorServer {
         }.getOrNull()
     }
 
+    private fun getOrCreateNullTypeIcon(): PointerIcon? {
+        nullTypePointerIcon?.let { return it }
+        return runCatching {
+            // Build a true PointerIcon(TYPE_NULL = 0) via Parcel without needing an app Context.
+            val p = Parcel.obtain()
+            try {
+                p.writeInt(0) // PointerIcon.TYPE_NULL
+                p.setDataPosition(0)
+                PointerIcon.CREATOR.createFromParcel(p).also { nullTypePointerIcon = it }
+            } finally {
+                p.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun refreshWindowManagerPointerIcon() {
+        val iwm = iWindowManagerService ?: return
+        runCatching {
+            iwm.javaClass.getMethod("updatePointerIcon", Int::class.javaPrimitiveType).invoke(iwm, 0)
+        }
+    }
+
+    private fun startCursorKeeper() {
+        if (cursorKeeperThread?.isAlive == true) return
+        cursorKeeperThread = Thread {
+            while (cursorHideRequested && !Thread.currentThread().isInterrupted) {
+                val fn = activeHideStrategy ?: break
+                runCatching {
+                    fn()
+                    refreshWindowManagerPointerIcon()
+                }
+                runCatching { Thread.sleep(120L) }.onFailure { break }
+            }
+        }.apply {
+            isDaemon = true
+            name = "kf-cursor-keeper"
+            start()
+        }
+    }
+
+    private fun stopCursorKeeper() {
+        cursorHideRequested = false
+        cursorKeeperThread?.interrupt()
+        cursorKeeperThread = null
+    }
+
     private fun resolveSystemServices() {
         if (iInputManagerService == null) {
             iInputManagerService = runCatching {
@@ -218,7 +271,9 @@ object TouchInjectorServer {
             return
         }
 
-        val icon = getOrCreateInvisibleIcon()
+        val transparentIcon = getOrCreateInvisibleIcon()
+        val nullTypeIcon = getOrCreateNullTypeIcon()
+        val candidateIcons = listOfNotNull(nullTypeIcon?.let { "TYPE_NULL" to it }, transparentIcon?.let { "1x1_transparent" to it })
         val failures = mutableListOf<String>()
 
         fun tryMethod(label: String, action: () -> Boolean): (() -> Boolean)? {
@@ -237,53 +292,57 @@ object TouchInjectorServer {
 
         // Strategy 1: Android 14/15/16 unified IInputManager.setPointerIcon(PointerIcon, displayId, deviceId, pointerId, IBinder)
         var winning: Pair<String, () -> Boolean>? = null
-        if (winning == null && icon != null) {
-            for (target in targets) {
-                val m = runCatching {
-                    target.javaClass.getMethod(
-                        "setPointerIcon",
-                        PointerIcon::class.java,
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType,
-                        IBinder::class.java
-                    )
-                }.getOrNull() ?: continue
-                val fn: () -> Boolean = {
-                    val mice = mouseDeviceIds()
-                    var anyOk = false
-                    if (mice.isNotEmpty()) {
-                        for (devId in mice) {
-                            val res = m.invoke(target, icon, 0, devId, 0, null)
-                            if (res != false) anyOk = true
+        if (winning == null && candidateIcons.isNotEmpty()) {
+            for ((iconLabel, icon) in candidateIcons) {
+                for (target in targets) {
+                    val m = runCatching {
+                        target.javaClass.getMethod(
+                            "setPointerIcon",
+                            PointerIcon::class.java,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType,
+                            IBinder::class.java
+                        )
+                    }.getOrNull() ?: continue
+                    val fn: () -> Boolean = {
+                        val mice = mouseDeviceIds()
+                        val idsToTry = if (mice.isNotEmpty()) mice + intArrayOf(-1) else intArrayOf(-1)
+                        var anyOk = false
+                        for (devId in idsToTry) {
+                            val r0 = runCatching { m.invoke(target, icon, 0, devId, 0, null) }.getOrNull()
+                            if (r0 != false) anyOk = true
+                            val rNeg = runCatching { m.invoke(target, icon, 0, devId, -1, null) }.getOrNull()
+                            if (rNeg != false) anyOk = true
                         }
-                    } else {
-                        val res = m.invoke(target, icon, 0, -1, 0, null)
-                        anyOk = res != false
+                        anyOk
                     }
-                    anyOk
+                    if (tryMethod("${target.javaClass.simpleName}.setPointerIcon($iconLabel)", fn) != null) {
+                        winning = "${target.javaClass.simpleName}.setPointerIcon($iconLabel)" to fn
+                        break
+                    }
                 }
-                if (tryMethod("${target.javaClass.simpleName}.setPointerIcon", fn) != null) {
-                    winning = "${target.javaClass.simpleName}.setPointerIcon(1x1_transparent)" to fn
-                    break
-                }
+                if (winning != null) break
             }
         }
 
-        // Strategy 2: Android 7-13 setCustomPointerIcon(PointerIcon) with 1x1 fully transparent bitmap
-        if (winning == null && icon != null) {
-            for (target in targets) {
-                val m = runCatching {
-                    target.javaClass.getMethod("setCustomPointerIcon", PointerIcon::class.java)
-                }.getOrNull() ?: continue
-                val fn: () -> Boolean = {
-                    m.invoke(target, icon)
-                    true
+        // Strategy 2: Android 7-13 setCustomPointerIcon(PointerIcon)
+        if (winning == null && candidateIcons.isNotEmpty()) {
+            for ((iconLabel, icon) in candidateIcons) {
+                for (target in targets) {
+                    val m = runCatching {
+                        target.javaClass.getMethod("setCustomPointerIcon", PointerIcon::class.java)
+                    }.getOrNull() ?: continue
+                    val fn: () -> Boolean = {
+                        m.invoke(target, icon)
+                        true
+                    }
+                    if (tryMethod("${target.javaClass.simpleName}.setCustomPointerIcon($iconLabel)", fn) != null) {
+                        winning = "${target.javaClass.simpleName}.setCustomPointerIcon($iconLabel)" to fn
+                        break
+                    }
                 }
-                if (tryMethod("${target.javaClass.simpleName}.setCustomPointerIcon", fn) != null) {
-                    winning = "${target.javaClass.simpleName}.setCustomPointerIcon(1x1_transparent)" to fn
-                    break
-                }
+                if (winning != null) break
             }
         }
 
@@ -323,9 +382,11 @@ object TouchInjectorServer {
 
         if (winning != null) {
             activeHideStrategy = winning.second
-            lastCursorAssertMs = SystemClock.uptimeMillis()
+            refreshWindowManagerPointerIcon()
+            startCursorKeeper()
             println("CURSOR:HIDDEN:${winning.first}")
         } else {
+            stopCursorKeeper()
             activeHideStrategy = null
             val detail = failures.take(2).joinToString(";").ifBlank { "UNSUPPORTED_BY_ROM" }
             println("CURSOR:BLOCKED:$detail")
@@ -333,17 +394,8 @@ object TouchInjectorServer {
         System.out.flush()
     }
 
-    private fun reapplyHiddenCursorIfDue() {
-        if (!cursorHideRequested) return
-        val fn = activeHideStrategy ?: return
-        val now = SystemClock.uptimeMillis()
-        if (now - lastCursorAssertMs < 350L) return
-        lastCursorAssertMs = now
-        runCatching { fn() }
-    }
-
     private fun attemptRestoreSystemCursor() {
-        cursorHideRequested = false
+        stopCursorKeeper()
         activeHideStrategy = null
         resolveSystemServices()
         val targets = listOfNotNull(iInputManagerService, inputManagerInstance, iWindowManagerService)
@@ -377,6 +429,7 @@ object TouchInjectorServer {
                     .invoke(target, true)
             }
         }
+        refreshWindowManagerPointerIcon()
         println("CURSOR:VISIBLE")
         System.out.flush()
     }
@@ -426,7 +479,8 @@ object TouchInjectorServer {
     private fun handleDown(slot: Int, x: Float, y: Float) {
         coordX[slot] = x
         coordY[slot] = y
-        val now = nextEventTime()
+        val now = nextEventTime(forceBump = lastActionWasUp)
+        lastActionWasUp = false
 
         if (active[slot]) {
             emitEvent(MotionEvent.ACTION_MOVE, now)
@@ -449,11 +503,12 @@ object TouchInjectorServer {
     private fun handleMove(slot: Int, x: Float, y: Float) {
         coordX[slot] = x
         coordY[slot] = y
-        val now = nextEventTime()
         if (!active[slot]) {
             handleDown(slot, x, y)
             return
         }
+        val now = nextEventTime()
+        lastActionWasUp = false
         emitEvent(MotionEvent.ACTION_MOVE, now)
     }
 
@@ -474,6 +529,7 @@ object TouchInjectorServer {
             emitEvent(action, now)
             active[slot] = false
         }
+        lastActionWasUp = true
     }
 
     private fun releaseAll() {
@@ -494,7 +550,6 @@ object TouchInjectorServer {
     }
 
     private fun emitEvent(action: Int, eventTime: Long) {
-        reapplyHiddenCursorIfDue()
         val im = inputManagerInstance ?: return
         val method = injectMethod ?: return
         val count = activeCount()

@@ -19,8 +19,12 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.Gravity
@@ -167,6 +171,14 @@ class KeymapOverlayService : Service() {
     private var consecutiveNullFgChecks: Int = 0
     private var screenReceiverRegistered: Boolean = false
     private var workingNodes: MutableList<KeyNode> = mutableListOf()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingCursorSnapshot = AtomicReference<CursorSnapshot?>(null)
+    private val cursorUiScheduled = AtomicBoolean(false)
+    private val cursorUiRunnable = Runnable {
+        cursorUiScheduled.set(false)
+        val snap = pendingCursorSnapshot.getAndSet(null) ?: return@Runnable
+        updateCustomCursorView(snap)
+    }
     private val pkgRegex = Regex("""\b([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)/[A-Za-z0-9_.$]+""")
 
     private val screenStateReceiver = object : BroadcastReceiver() {
@@ -383,7 +395,10 @@ class KeymapOverlayService : Service() {
                 startYRatio = customCursorStartYRatio
             )
             app.container.inputBridge.setCustomCursorListener { snap ->
-                serviceScope.launch { updateCustomCursorView(snap) }
+                pendingCursorSnapshot.set(snap)
+                if (cursorUiScheduled.compareAndSet(false, true)) {
+                    mainHandler.post(cursorUiRunnable)
+                }
             }
             app.container.inputDispatcher.setRippleListener { ripple ->
                 if (showTouchRipples && isTargetAppVisible && !isEditMode && ripple.isDown) {
@@ -555,12 +570,9 @@ class KeymapOverlayService : Service() {
         currentMouseMode = mode
         triggerHapticTick()
         updateBubbleAppearance()
-        if (isTargetAppVisible && mode == MouseControlMode.VIEW_LOCKED && !isEditMode) {
-            showCenterCrosshair()
-        } else {
-            removeViewSafe(crosshairView)
-            crosshairView = null
-        }
+        // Never draw a blue dot in the center of the screen when hiding the cursor / entering FPS View.
+        removeViewSafe(crosshairView)
+        crosshairView = null
         updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
         val diag = app.container.inputBridge.diagnostics.value
         val warnSuffix = if (diag.grabStatus.isWarning && mode == MouseControlMode.VIEW_LOCKED) " • ⚠ Grab blocked" else ""
@@ -641,6 +653,9 @@ class KeymapOverlayService : Service() {
     }
 
     private fun updateCustomCursorView(snap: CursorSnapshot) {
+        if (customCursorView == null && isTargetAppVisible && !isEditMode && currentMouseMode != MouseControlMode.VIEW_LOCKED) {
+            ensureCustomCursorOverlay()
+        }
         val view = customCursorView ?: return
         val visible = isTargetAppVisible &&
             !isEditMode &&
@@ -1668,6 +1683,9 @@ class KeymapOverlayService : Service() {
         app.container.inputBridge.setCustomCursorListener(null)
         app.container.inputDispatcher.setRippleListener(null)
         app.container.inputBridge.stopCapture()
+        mainHandler.removeCallbacks(cursorUiRunnable)
+        pendingCursorSnapshot.set(null)
+        cursorUiScheduled.set(false)
         hideAllGameOverlays()
         serviceScope.cancel()
     }

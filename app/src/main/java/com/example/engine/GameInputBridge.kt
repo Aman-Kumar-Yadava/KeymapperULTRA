@@ -74,6 +74,9 @@ class GameInputBridge(
     private var captureProcess: Process? = null
     private var captureJob: Job? = null
     private var viewIdleJob: Job? = null
+    private var viewTrailingFlushJob: Job? = null
+    private val lastAbsXByDevice = ConcurrentHashMap<String, Int>()
+    private val lastAbsYByDevice = ConcurrentHashMap<String, Int>()
 
     @Volatile
     private var nodes: List<KeyNode> = emptyList()
@@ -290,6 +293,7 @@ class GameInputBridge(
             viewHoldKeyActive = false
             viewMoveSeq.incrementAndGet()
             viewIdleJob?.cancel()
+            viewTrailingFlushJob?.cancel()
             dispatcher.stopAll()
             viewAimEngine.resetAnchor()
             syncSystemCursorVisibility()
@@ -304,6 +308,7 @@ class GameInputBridge(
         } else if (!inForeground) {
             // Even on repeated false calls (e.g., screen off while already transitioning), ensure all loops are stopped.
             viewIdleJob?.cancel()
+            viewTrailingFlushJob?.cancel()
             viewHoldKeyActive = false
             viewMoveSeq.incrementAndGet()
             keyboardState.clearAll()
@@ -341,6 +346,7 @@ class GameInputBridge(
             viewHoldKeyActive = false
             viewMoveSeq.incrementAndGet()
             viewIdleJob?.cancel()
+            viewTrailingFlushJob?.cancel()
             viewAimEngine.clearPendingDeltas()
             commandScope.launch {
                 dispatcher.releaseViewPointer()
@@ -378,6 +384,7 @@ class GameInputBridge(
         viewHoldKeyActive = false
         viewMoveSeq.incrementAndGet()
         viewIdleJob?.cancel()
+        viewTrailingFlushJob?.cancel()
         dispatcher.stopAll()
         viewAimEngine.resetAnchor()
         updateDiagnostics {
@@ -595,6 +602,7 @@ class GameInputBridge(
             dispatcher.setInjectionAllowed(false)
         }
         viewIdleJob?.cancel()
+        viewTrailingFlushJob?.cancel()
         dispatcher.stopAll()
         keyboardState.clearAll()
         viewAimEngine.clearPendingDeltas()
@@ -665,7 +673,7 @@ class GameInputBridge(
                     captureCb(code, KeyLabelMapper.labelForKeyCode(code))
                 }
                 "EV_REL" -> {
-                    val raw = runCatching { evVal.toLong(16).toInt() }.getOrNull() ?: return
+                    val raw = parseEvdevValue(evVal) ?: return
                     when (evCode) {
                         "REL_WHEEL", "REL_WHEEL_HI_RES" -> if (raw != 0) {
                             val code = if (raw > 0) KeyLabelMapper.CODE_SCROLL_UP else KeyLabelMapper.CODE_SCROLL_DOWN
@@ -706,41 +714,39 @@ class GameInputBridge(
             "EV_REL" -> {
                 mouseDevicePaths.add(devicePath)
                 if (preferredMousePath != null && devicePath != preferredMousePath) return
-                val raw = runCatching { evVal.toLong(16).toInt() }.getOrNull() ?: return
+                val raw = parseEvdevValue(evVal) ?: return
                 when (evCode) {
                     "REL_X" -> {
-                        if (isViewAimTriggeredNow()) {
-                            viewAimEngine.accumulateDelta(raw.toFloat(), 0f)
-                        } else {
-                            val snap = customCursorEngine.applyDelta(raw.toFloat(), 0f)
-                            customCursorListener?.invoke(snap)
-                            if (dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK) != null) {
-                                commandScope.launch {
-                                    if (!isGameInForeground) return@launch
-                                    dispatcher.pointerMove(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
-                                }
-                            }
-                        }
+                        handleRelativeMouseDelta(raw.toFloat(), 0f)
                     }
                     "REL_Y" -> {
-                        if (isViewAimTriggeredNow()) {
-                            viewAimEngine.accumulateDelta(0f, raw.toFloat())
-                        } else {
-                            val snap = customCursorEngine.applyDelta(0f, raw.toFloat())
-                            customCursorListener?.invoke(snap)
-                            if (dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK) != null) {
-                                commandScope.launch {
-                                    if (!isGameInForeground) return@launch
-                                    dispatcher.pointerMove(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
-                                }
-                            }
-                        }
+                        handleRelativeMouseDelta(0f, raw.toFloat())
                     }
                     "REL_WHEEL", "REL_WHEEL_HI_RES" -> if (raw != 0) {
                         val scrollCode = if (raw > 0) KeyLabelMapper.CODE_SCROLL_UP else KeyLabelMapper.CODE_SCROLL_DOWN
                         recordEvent("WHEEL ${if (raw > 0) "UP" else "DOWN"}")
                         handleKeyDown(scrollCode, devicePath)
                         handleKeyUp(scrollCode, devicePath)
+                    }
+                }
+            }
+            "EV_ABS" -> {
+                // Support virtualized/tablet/OTG mice that report ABS_X / ABS_Y instead of EV_REL.
+                if (evCode != "ABS_X" && evCode != "ABS_Y") return
+                if (preferredMousePath != null && devicePath != preferredMousePath) return
+                val absVal = parseEvdevValue(evVal) ?: return
+                mouseDevicePaths.add(devicePath)
+                if (evCode == "ABS_X") {
+                    val prev = lastAbsXByDevice.put(devicePath, absVal)
+                    if (prev != null) {
+                        val dx = (absVal - prev).coerceIn(-250, 250)
+                        if (dx != 0) handleRelativeMouseDelta(dx.toFloat(), 0f)
+                    }
+                } else {
+                    val prev = lastAbsYByDevice.put(devicePath, absVal)
+                    if (prev != null) {
+                        val dy = (absVal - prev).coerceIn(-250, 250)
+                        if (dy != 0) handleRelativeMouseDelta(0f, dy.toFloat())
                     }
                 }
             }
@@ -755,21 +761,47 @@ class GameInputBridge(
         }
     }
 
+    private fun parseEvdevValue(rawText: String): Int? {
+        return runCatching { rawText.toLong(16).toInt() }.getOrNull()
+            ?: rawText.toIntOrNull()
+    }
+
+    private fun handleRelativeMouseDelta(dx: Float, dy: Float) {
+        if (isViewAimTriggeredNow()) {
+            viewAimEngine.accumulateDelta(dx, dy)
+            // Always invoke flushMouseLookIfReady() so either it flushes immediately or schedules the trailing timer.
+            flushMouseLookIfReady()
+        } else {
+            val snap = customCursorEngine.applyDelta(dx, dy)
+            customCursorListener?.invoke(snap)
+            if (dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK) != null) {
+                commandScope.launch {
+                    if (!isGameInForeground) return@launch
+                    dispatcher.pointerMove(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
+                }
+            }
+        }
+    }
+
     /**
      * Checks whether mouse movement should drive FPS View camera right now.
      * Supports default continuous Mouse-Move in VIEW_LOCKED mode as well as
      * manually captured button/key bindings (hold that button/key to steer View
      * while keeping WASD on Slot 0 completely uninterrupted).
+     * Automatically guards legacy nodes where the mode-toggle hotkey was mistakenly
+     * copied into inputBindingCode/inputBindingLabel.
      */
     private fun isViewAimTriggeredNow(): Boolean {
         if (!mouseModeMachine.isViewAimActive) return false
-        val cfg = activeViewConfig()
-        val bindCode = cfg?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
-        return if (bindCode != 0 && bindCode != KeyLabelMapper.CODE_MOUSE_MOVE) {
-            viewHoldKeyActive
-        } else {
-            true
-        }
+        val cfg = activeViewConfig() ?: return true
+        val bindCode = cfg.inputBindingCode
+        val bindLabel = cfg.inputBindingLabel
+        val toggleLabel = activeViewNode()?.switchMouseHotkey.orEmpty()
+        val isUnboundOrLegacyToggle = bindCode == 0 ||
+            bindCode == KeyLabelMapper.CODE_MOUSE_MOVE ||
+            bindCode == modeToggleKeyCode ||
+            (toggleLabel.isNotBlank() && bindLabel.equals(toggleLabel, ignoreCase = true))
+        return if (isUnboundOrLegacyToggle) true else viewHoldKeyActive
     }
 
     /**
@@ -779,13 +811,15 @@ class GameInputBridge(
      *   - If a keyboard overflows, release ONLY keys owned by that specific device path.
      */
     private fun handleSynDropped(devicePath: String? = null) {
-        val isMouseOnlyDrop = devicePath != null &&
-            (mouseDevicePaths.contains(devicePath) || (preferredMousePath != null && devicePath == preferredMousePath)) &&
-            !keyboardState.hasKeysForDevice(devicePath)
+        val isMouseRelated = devicePath != null &&
+            (mouseDevicePaths.contains(devicePath) || (preferredMousePath != null && devicePath == preferredMousePath))
+        val isMouseOnlyDrop = isMouseRelated &&
+            (!keyboardState.hasKeysForDevice(devicePath) || mouseModeMachine.isViewAimActive)
 
         if (isMouseOnlyDrop) {
             viewMoveSeq.incrementAndGet()
             viewIdleJob?.cancel()
+            viewTrailingFlushJob?.cancel()
             viewAimEngine.clearPendingDeltas()
             commandScope.launch {
                 dispatcher.releaseViewPointer()
@@ -1211,7 +1245,22 @@ class GameInputBridge(
         if (!isGameInForeground || !isViewAimTriggeredNow()) return
         val now = clockMs()
         val minIntervalMs = if (highPollingMode) 4L else 8L
-        if (now - lastLookFlushMs < minIntervalMs) return
+        val elapsed = now - lastLookFlushMs
+        if (elapsed < minIntervalMs) {
+            // Schedule a single trailing flush so the final delta of a flick is never stranded.
+            if (viewTrailingFlushJob?.isActive != true) {
+                val waitMs = (minIntervalMs - elapsed).coerceAtLeast(1L)
+                viewTrailingFlushJob = scope.launch {
+                    delay(waitMs)
+                    if (viewAimEngine.hasPendingDelta()) {
+                        flushMouseLookIfReady()
+                    }
+                }
+            }
+            return
+        }
+        viewTrailingFlushJob?.cancel()
+        viewTrailingFlushJob = null
 
         val viewNode = activeViewNode()
 

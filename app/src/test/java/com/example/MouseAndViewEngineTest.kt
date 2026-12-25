@@ -219,4 +219,27 @@ class MouseAndViewEngineTest {
         assertEquals("/dev/input/event3", map["Virtual Touch"])
         assertTrue(abs(map.size - 3) == 0)
     }
+
+    @Test
+    fun parseGeteventPPrefersRelNodeForMultiInterfaceMouse() {
+        val sample = """
+            add device 1: /dev/input/event4
+              name:     "USB Gaming Receiver"
+              events:
+                KEY (0001): 0001 0002
+            add device 2: /dev/input/event5
+              name:     "USB Gaming Receiver"
+              events:
+                REL (0002): 0000 0001
+                REL_X
+                REL_Y
+            add device 3: /dev/input/event6
+              name:     "USB Gaming Receiver"
+              events:
+                KEY (0001): 0073 0074
+        """.trimIndent()
+
+        val map = DeviceRegistry.parseGeteventP(sample)
+        assertEquals("/dev/input/event5", map["USB Gaming Receiver"])
+    }
 }

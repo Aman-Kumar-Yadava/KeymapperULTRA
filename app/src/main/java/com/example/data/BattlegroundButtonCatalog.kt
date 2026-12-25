@@ -21,7 +21,7 @@ object BattlegroundButtonCatalog {
         BattlegroundButtonTemplate("mov_peek_r", "Peek Right", ButtonCategory.MOVEMENT, ComponentType.TOUCH, KeyEvent.KEYCODE_E, "E", TouchBehaviorType.PRESS, NodeColorTag.AMBER, 22f, 0.28f, 0.36f, "Lean right to peek cover"),
 
         // AIM & VIEW
-        BattlegroundButtonTemplate("aim_view", "FPS View", ButtonCategory.AIM_CAMERA, ComponentType.FPS_VIEW, KeyLabelMapper.CODE_MOUSE_MIDDLE, "Mouse-M", TouchBehaviorType.HOLD, NodeColorTag.CYAN, 30f, 0.66f, 0.44f, "Hides cursor & turns mouse into 360 aim"),
+        BattlegroundButtonTemplate("aim_view", "FPS View", ButtonCategory.AIM_CAMERA, ComponentType.FPS_VIEW, KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move", TouchBehaviorType.HOLD, NodeColorTag.CYAN, 30f, 0.66f, 0.44f, "Hides cursor & turns mouse into 360 aim"),
         BattlegroundButtonTemplate("aim_eye", "Free Look", ButtonCategory.AIM_CAMERA, ComponentType.FREE_LOOK, KeyEvent.KEYCODE_ALT_LEFT, "L-Alt", TouchBehaviorType.PRESS, NodeColorTag.CYAN, 24f, 0.78f, 0.28f, "Drag the eye button without stopping"),
         BattlegroundButtonTemplate("aim_scope", "Scope / ADS", ButtonCategory.AIM_CAMERA, ComponentType.AIM_SCOPE, KeyLabelMapper.CODE_MOUSE_RIGHT, "Mouse-R", TouchBehaviorType.HOLD, NodeColorTag.INDIGO, 26f, 0.92f, 0.48f, "Open scope with switched sensitivity"),
         BattlegroundButtonTemplate("aim_pick", "Cursor Mode", ButtonCategory.AIM_CAMERA, ComponentType.MOUSE_PICK, KeyEvent.KEYCODE_GRAVE, "~", TouchBehaviorType.HOLD, NodeColorTag.EMERALD, 24f, 0.50f, 0.30f, "Switch between hidden aim & visible cursor"),
