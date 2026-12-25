@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -85,6 +86,8 @@ class GameInputBridge(
     @Volatile
     private var screenHeight: Int = 1080
     @Volatile
+    private var screenDensity: Float = 0f
+    @Volatile
     private var modeToggleKeyCode: Int = KeyLabelMapper.CODE_MOUSE_MIDDLE
     @Volatile
     private var hidePointerInViewMode: Boolean = true
@@ -127,6 +130,8 @@ class GameInputBridge(
     private var activeMovementConfig: MovementConfig? = null
     private val mouseDevicePaths = ConcurrentHashMap.newKeySet<String>()
     private val viewMoveSeq = AtomicLong(0L)
+    private val lookFlushLock = Any()
+    private val viewDispatchInFlight = AtomicBoolean(false)
     @Volatile
     private var viewHoldKeyActive: Boolean = false
 
@@ -222,11 +227,13 @@ class GameInputBridge(
         height: Int,
         toggleKeyCode: Int,
         hidePointerInViewMode: Boolean = this.hidePointerInViewMode,
-        highPollingMode: Boolean = this.highPollingMode
+        highPollingMode: Boolean = this.highPollingMode,
+        density: Float = this.screenDensity
     ) {
         nodes = newNodes
         screenWidth = width.coerceAtLeast(100)
         screenHeight = height.coerceAtLeast(100)
+        screenDensity = density
         modeToggleKeyCode = toggleKeyCode
         this.hidePointerInViewMode = hidePointerInViewMode
         this.highPollingMode = highPollingMode
@@ -666,7 +673,7 @@ class GameInputBridge(
         val captureCb = nextInputCaptureListener
         if (captureCb != null) {
             when (evType) {
-                "EV_KEY" -> if (evVal == "DOWN") {
+                "EV_KEY" -> if (isEvKeyDown(evVal)) {
                     val code = EvdevKeyMap.keyCodeFromEvdevName(evCode) ?: return
                     nextInputCaptureListener = null
                     captureMoveAccum = 0
@@ -704,11 +711,11 @@ class GameInputBridge(
                 if (!isMouseBtn && preferredKeyboardPath != null && devicePath != preferredKeyboardPath) return
 
                 val androidCode = EvdevKeyMap.keyCodeFromEvdevName(evCode) ?: return
-                // Explicitly ignore kernel key-repeat events (REPEAT / 00000002)
-                val isDown = evVal == "DOWN"
-                val isUp = evVal == "UP"
+                // Explicitly ignore kernel key-repeat events (REPEAT / 00000002 / 2)
+                val isDown = isEvKeyDown(evVal)
+                val isUp = isEvKeyUp(evVal)
                 if (!isDown && !isUp) return
-                recordEvent("$evCode $evVal")
+                recordEvent("$evCode ${if (isDown) "DOWN" else "UP"}")
                 if (isDown) handleKeyDown(androidCode, devicePath) else handleKeyUp(androidCode, devicePath)
             }
             "EV_REL" -> {
@@ -760,6 +767,12 @@ class GameInputBridge(
             }
         }
     }
+
+    private fun isEvKeyDown(rawVal: String): Boolean =
+        rawVal == "DOWN" || rawVal == "1" || rawVal == "00000001"
+
+    private fun isEvKeyUp(rawVal: String): Boolean =
+        rawVal == "UP" || rawVal == "0" || rawVal == "00000000"
 
     private fun parseEvdevValue(rawText: String): Int? {
         return runCatching { rawText.toLong(16).toInt() }.getOrNull()
@@ -1007,9 +1020,8 @@ class GameInputBridge(
                             activeScopedOverrideX = cfg.scopedSensitivityX
                             activeScopedOverrideY = cfg.scopedSensitivityY
                         }
-                        commandScope.launch {
-                            if (cfg.pressDelayMs > 0) delay(cfg.pressDelayMs.toLong())
-                            if (!isGameInForeground) return@launch
+                        runAfterDelay(cfg.pressDelayMs.toLong()) {
+                            if (!isGameInForeground) return@runAfterDelay
                             if (dispatcher.pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
                                 recordInjection()
                             }
@@ -1018,8 +1030,7 @@ class GameInputBridge(
                         isScopeSwitched = false
                         activeScopedOverrideX = null
                         activeScopedOverrideY = null
-                        commandScope.launch {
-                            if (cfg.releaseDelayMs > 0) delay(cfg.releaseDelayMs.toLong())
+                        runAfterDelay(cfg.releaseDelayMs.toLong()) {
                             dispatcher.pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
                             if (cfg.resetViewFingerOnExit) {
                                 dispatcher.releaseViewPointer()
@@ -1030,9 +1041,8 @@ class GameInputBridge(
                 }
                 is TapConfig -> {
                     if (cfg.tapBehavior != TouchBehaviorType.UP_TRIGGER) {
-                        commandScope.launch {
-                            if (cfg.pressDelayMs > 0) delay(cfg.pressDelayMs.toLong())
-                            if (!isGameInForeground) return@launch
+                        runAfterDelay(cfg.pressDelayMs.toLong()) {
+                            if (!isGameInForeground) return@runAfterDelay
                             if (dispatcher.dispatchTap(ownerKey, xPx, yPx, holdMs = cfg.releaseDelayMs.toLong())) {
                                 recordInjection()
                             }
@@ -1045,15 +1055,15 @@ class GameInputBridge(
                     ) {
                         keyboardState.toggleLatch(ownerKey)
                     } else true
-                    commandScope.launch {
-                        if (shouldPressDown) {
-                            if (cfg.pressDelayMs > 0) delay(cfg.pressDelayMs.toLong())
-                            if (!isGameInForeground) return@launch
+                    if (shouldPressDown) {
+                        runAfterDelay(cfg.pressDelayMs.toLong()) {
+                            if (!isGameInForeground) return@runAfterDelay
                             if (dispatcher.pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
                                 recordInjection()
                             }
-                        } else {
-                            if (cfg.releaseDelayMs > 0) delay(cfg.releaseDelayMs.toLong())
+                        }
+                    } else {
+                        runAfterDelay(cfg.releaseDelayMs.toLong()) {
                             dispatcher.pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
                         }
                     }
@@ -1170,8 +1180,7 @@ class GameInputBridge(
                         isScopeSwitched = false
                         activeScopedOverrideX = null
                         activeScopedOverrideY = null
-                        commandScope.launch {
-                            if (cfg.releaseDelayMs > 0) delay(cfg.releaseDelayMs.toLong())
+                        runAfterDelay(cfg.releaseDelayMs.toLong()) {
                             dispatcher.pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
                             if (cfg.resetViewFingerOnExit) {
                                 dispatcher.releaseViewPointer()
@@ -1184,8 +1193,7 @@ class GameInputBridge(
                     if (cfg.holdBehavior == HoldBehavior.HOLD_WHILE_PRESSED &&
                         cfg.releaseBehavior == ReleaseBehavior.RELEASE_ON_UP
                     ) {
-                        commandScope.launch {
-                            if (cfg.releaseDelayMs > 0) delay(cfg.releaseDelayMs.toLong())
+                        runAfterDelay(cfg.releaseDelayMs.toLong()) {
                             dispatcher.pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
                         }
                     }
@@ -1229,9 +1237,10 @@ class GameInputBridge(
         val centerYRatio = (cfg?.centerYRatio ?: joy.yRatio).coerceIn(0.20f, 0.90f)
         val cx = centerXRatio * screenWidth
         val cy = centerYRatio * screenHeight
+        val densityScale = if (screenDensity > 0.5f) screenDensity else (screenWidth / 800f).coerceIn(1.5f, 4.0f)
         val radiusDp = (cfg?.radiusDp ?: joy.radiusDp).coerceIn(24f, 76f)
         val sens = (cfg?.movementSensitivity ?: 1.0f).coerceIn(0.25f, 2.0f)
-        val throwPx = (radiusDp * 3.0f * sens).coerceIn(70f, 340f)
+        val throwPx = (radiusDp * densityScale * 1.15f * sens).coerceIn(72f, 420f)
         val tx = (cx + vec.unitX * throwPx).coerceIn(12f, screenWidth * 0.49f)
         val ty = (cy + vec.unitY * throwPx).coerceIn(12f, screenHeight - 12f)
 
@@ -1242,55 +1251,70 @@ class GameInputBridge(
     }
 
     private fun flushMouseLookIfReady() {
-        if (!isGameInForeground || !isViewAimTriggeredNow()) return
-        val now = clockMs()
-        val minIntervalMs = if (highPollingMode) 4L else 8L
-        val elapsed = now - lastLookFlushMs
-        if (elapsed < minIntervalMs) {
-            // Schedule a single trailing flush so the final delta of a flick is never stranded.
-            if (viewTrailingFlushJob?.isActive != true) {
-                val waitMs = (minIntervalMs - elapsed).coerceAtLeast(1L)
-                viewTrailingFlushJob = scope.launch {
-                    delay(waitMs)
-                    if (viewAimEngine.hasPendingDelta()) {
-                        flushMouseLookIfReady()
+        val stepToSend: ViewStepResult
+        val viewNode: KeyNode?
+        val seq: Long
+        synchronized(lookFlushLock) {
+            if (!isGameInForeground || !isViewAimTriggeredNow()) return
+            val now = clockMs()
+            val minIntervalMs = if (highPollingMode) 4L else 8L
+            val elapsed = now - lastLookFlushMs
+            if (elapsed < minIntervalMs || viewDispatchInFlight.get()) {
+                // Coalesce high-frequency mouse bursts into a single trailing flush so
+                // queued camera moves NEVER starve WASD or button presses on commandScope.
+                if (viewTrailingFlushJob?.isActive != true) {
+                    val waitMs = (minIntervalMs - elapsed).coerceIn(1L, 12L)
+                    viewTrailingFlushJob = scope.launch {
+                        delay(waitMs)
+                        if (viewAimEngine.hasPendingDelta()) {
+                            flushMouseLookIfReady()
+                        }
                     }
                 }
+                return
             }
-            return
+            viewTrailingFlushJob?.cancel()
+            viewTrailingFlushJob = null
+
+            viewNode = activeViewNode()
+            val step = viewAimEngine.consumeStep(
+                sensitivitySwitched = isScopeSwitched,
+                overrideSensX = if (isScopeSwitched) activeScopedOverrideX else null,
+                overrideSensY = if (isScopeSwitched) activeScopedOverrideY else null,
+                nowMs = now
+            ) ?: return
+            lastLookFlushMs = now
+            seq = viewMoveSeq.incrementAndGet()
+            viewDispatchInFlight.set(true)
+            stepToSend = step
         }
-        viewTrailingFlushJob?.cancel()
-        viewTrailingFlushJob = null
-
-        val viewNode = activeViewNode()
-
-        val step = viewAimEngine.consumeStep(
-            sensitivitySwitched = isScopeSwitched,
-            overrideSensX = if (isScopeSwitched) activeScopedOverrideX else null,
-            overrideSensY = if (isScopeSwitched) activeScopedOverrideY else null
-        ) ?: return
-        lastLookFlushMs = now
-        val seq = viewMoveSeq.incrementAndGet()
 
         mouseModeMachine.updateLastHiddenCursor(
-            step.endX / screenWidth.toFloat(),
-            step.endY / screenHeight.toFloat()
+            stepToSend.endX / screenWidth.toFloat(),
+            stepToSend.endY / screenHeight.toFloat()
         )
 
         commandScope.launch {
-            if (!isGameInForeground) return@launch
-            dispatcher.updateViewDelta(
-                anchorX = step.anchorX,
-                anchorY = step.anchorY,
-                endX = step.endX,
-                endY = step.endY,
-                needsReanchor = step.needsReanchor
-            ) { recordInjection() }
+            try {
+                if (!isGameInForeground) return@launch
+                dispatcher.updateViewDelta(
+                    anchorX = stepToSend.anchorX,
+                    anchorY = stepToSend.anchorY,
+                    endX = stepToSend.endX,
+                    endY = stepToSend.endY,
+                    needsReanchor = stepToSend.needsReanchor
+                ) { recordInjection() }
+            } finally {
+                viewDispatchInFlight.set(false)
+                if (isGameInForeground && isViewAimTriggeredNow() && viewAimEngine.hasPendingDelta()) {
+                    flushMouseLookIfReady()
+                }
+            }
         }
 
         viewIdleJob?.cancel()
         if (viewNode?.onlyReleaseAtEdge != true) {
-            val releaseDelay = ((viewNode?.releaseDelayMs ?: 0) + 420).coerceIn(120, 1200).toLong()
+            val releaseDelay = ((viewNode?.releaseDelayMs ?: 0) + 750).coerceIn(180, 1500).toLong()
             viewIdleJob = scope.launch {
                 delay(releaseDelay)
                 commandScope.launch {
@@ -1324,6 +1348,17 @@ class GameInputBridge(
                 activeSlots = dispatcher.activeSlotCount(),
                 injectionsSent = cur.injectionsSent + 1
             )
+        }
+    }
+
+    private inline fun runAfterDelay(delayMs: Long, crossinline block: () -> Unit) {
+        if (delayMs <= 0L) {
+            commandScope.launch { block() }
+        } else {
+            scope.launch {
+                delay(delayMs)
+                commandScope.launch { block() }
+            }
         }
     }
 

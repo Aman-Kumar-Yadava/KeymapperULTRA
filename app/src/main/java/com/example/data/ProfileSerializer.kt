@@ -139,7 +139,7 @@ object ProfileSerializer {
                             switchedSensitivityY = o.optInt("switchedSensitivityY", 412).coerceIn(1, 1000),
                             onlyReleaseAtEdge = o.optBoolean("onlyReleaseAtEdge", false),
                             releaseDelayMs = o.optInt("releaseDelayMs", 0).coerceIn(0, 500),
-                            pressDelayMs = o.optInt("pressDelayMs", 15).coerceIn(0, 500),
+                            pressDelayMs = o.optInt("pressDelayMs", 0).coerceIn(0, 500),
                             mouseAcceleration = o.optDouble("mouseAcceleration", 0.0).toFloat().coerceIn(0f, 3.0f),
                             counterAcceleration = o.optDouble("counterAcceleration", 6.0).toFloat().coerceIn(0f, 15f),
                             preventViewFreeze = o.optBoolean("preventViewFreeze", false),

@@ -64,7 +64,7 @@ class SettingsDataStore(private val context: Context) {
             }.getOrDefault(CustomCursorStyle.ARROW),
             customCursorSizeDp = prefs[Keys.CUSTOM_CURSOR_SIZE] ?: 28f,
             customCursorColorHex = prefs[Keys.CUSTOM_CURSOR_COLOR] ?: "#38BDF8",
-            preventDuplicateCursors = prefs[Keys.PREVENT_DUPLICATE_CURSORS] ?: false,
+            preventDuplicateCursors = prefs[Keys.PREVENT_DUPLICATE_CURSORS] ?: true,
             customCursorSpeed = prefs[Keys.CUSTOM_CURSOR_SPEED] ?: 1.0f,
             customCursorStartXRatio = prefs[Keys.CUSTOM_CURSOR_START_X] ?: 0.5f,
             customCursorStartYRatio = prefs[Keys.CUSTOM_CURSOR_START_Y] ?: 0.5f,

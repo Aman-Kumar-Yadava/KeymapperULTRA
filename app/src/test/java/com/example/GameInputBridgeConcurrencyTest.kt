@@ -462,4 +462,118 @@ class GameInputBridgeConcurrencyTest {
         assertEquals(KeyLabelMapper.CODE_MOUSE_MOVE, codView.hotkeyCode)
         assertEquals(KeyLabelMapper.CODE_MOUSE_MOVE, catView.defaultHotkeyCode)
     }
+
+    @Test
+    fun wasdCameraAndMultipleButtonsWorkSimultaneouslyWithZeroCollisions() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val nodes = listOf(
+            KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+            KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.74f, yRatio = 0.48f),
+            KeyNode(
+                id = 3L,
+                componentType = ComponentType.TOUCH,
+                label = "Fire",
+                hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+                hotkeyLabel = "Mouse-L",
+                xRatio = 0.85f,
+                yRatio = 0.72f,
+                touchType = com.example.data.model.TouchBehaviorType.PRESS
+            ),
+            KeyNode(
+                id = 4L,
+                componentType = ComponentType.TOUCH,
+                label = "Scope",
+                hotkeyCode = KeyLabelMapper.CODE_MOUSE_RIGHT,
+                hotkeyLabel = "Mouse-R",
+                xRatio = 0.88f,
+                yRatio = 0.45f,
+                touchType = com.example.data.model.TouchBehaviorType.PRESS
+            ),
+            KeyNode(
+                id = 5L,
+                componentType = ComponentType.TOUCH,
+                label = "Jump",
+                hotkeyCode = KeyEvent.KEYCODE_SPACE,
+                hotkeyLabel = "Space",
+                xRatio = 0.92f,
+                yRatio = 0.64f,
+                touchType = com.example.data.model.TouchBehaviorType.PRESS
+            )
+        )
+        bridge.updateMapping(nodes, 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE, density = 3.0f)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Hold W + D (also testing numeric EV_KEY 00000001 format)
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W 00000001")
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_D 00000001")
+        // Simultaneously hold Fire + Scope + Jump and burst mouse movement
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_RIGHT DOWN")
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_SPACE DOWN")
+        nowMs = 120L
+        repeat(15) {
+            bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000008")
+        }
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        // All 5 distinct inputs MUST be active simultaneously on unique slots!
+        assertEquals(5, dispatcher.activeSlotCount())
+        val slots = dispatcher.slotAllocator.snapshot().map { it.slot }
+        assertEquals("Every active input must occupy a unique multitouch slot", 5, slots.toSet().size)
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNotNull(dispatcher.slotAllocator.get("node_3"))
+        assertNotNull(dispatcher.slotAllocator.get("node_4"))
+        assertNotNull(dispatcher.slotAllocator.get("node_5"))
+
+        // Release only Fire & D; W, Scope, Jump, and View MUST stay down!
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_D 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        assertEquals(4, dispatcher.activeSlotCount())
+        assertNull(dispatcher.slotAllocator.get("node_3"))
+        assertNotNull(dispatcher.slotAllocator.get("node_4"))
+        assertNotNull(dispatcher.slotAllocator.get("node_5"))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertTrue(bridge.keyboardState.isHeld(KeyEvent.KEYCODE_W))
+        assertFalse(bridge.keyboardState.isHeld(KeyEvent.KEYCODE_D))
+    }
+
+    @Test
+    fun highFrequencyMouseBurstDoesNotDuplicateInFlightViewCommands() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, _) = createBridge(sink, testScope) { nowMs }
+
+        bridge.updateMapping(
+            listOf(KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.74f, yRatio = 0.48f)),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Fire 20 rapid mouse packets within the same millisecond without running queued jobs yet
+        nowMs = 120L
+        repeat(20) {
+            bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000005")
+            bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        }
+        testDispatcher.scheduler.runCurrent()
+
+        val viewMoves = sink.commands.count { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
+        assertTrue("Coalesced mouse burst should emit compact smooth steps (got $viewMoves)", viewMoves in 1..4)
+    }
 }

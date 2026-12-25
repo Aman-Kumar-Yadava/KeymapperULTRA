@@ -113,7 +113,7 @@ class MouseAndViewEngineTest {
         }
         val smoothStep = smooth.consumeStep(false)!!.let { it.endX - it.anchorX }
 
-        assertEquals(rawStep * 0.75f, smoothStep, 0.05f)
+        assertEquals(rawStep * 0.82f, smoothStep, 0.05f)
     }
 
     @Test

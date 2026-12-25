@@ -322,4 +322,33 @@ class ControlConfigsAndCursorTest {
         assertEquals(com.example.engine.KeyLabelMapper.CODE_MOUSE_MOVE, decodedMove.inputBindingCode)
         assertEquals("Mouse-Move", decodedMove.inputBindingLabel)
     }
+
+    @Test
+    fun viewAimEngineReversesDirectionCrisplyAndDefaultsPreventDuplicateCursors() {
+        assertTrue(
+            "AppPreferences must prevent duplicate cursors by default",
+            com.example.data.model.AppPreferences().preventDuplicateCursors
+        )
+
+        val engine = ViewAimEngine()
+        engine.configureFromConfig(
+            2400,
+            1080,
+            FpsViewConfig(
+                sensitivityX = 100,
+                sensitivityY = 100,
+                smoothAimCurve = true,
+                counterAcceleration = 0f
+            )
+        )
+        // Strong move right
+        engine.accumulateDelta(40f, 0f)
+        val right = engine.consumeStep(false, nowMs = 100L)!!
+        assertTrue(right.endX > right.anchorX)
+
+        // Immediate sharp reversal left must move left immediately (no positive drag)
+        engine.accumulateDelta(-4f, 0f)
+        val left = engine.consumeStep(false, nowMs = 108L)!!
+        assertTrue("Reversing aim direction must immediately move negative X", left.endX < left.anchorX)
+    }
 }

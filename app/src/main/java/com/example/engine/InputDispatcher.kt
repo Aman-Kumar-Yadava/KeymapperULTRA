@@ -338,9 +338,18 @@ class InputDispatcher(
         return ok
     }
 
+    private fun formatCoord(v: Float): String {
+        val roundedInt = v.toInt()
+        return if (kotlin.math.abs(v - roundedInt.toFloat()) < 0.05f) {
+            roundedInt.toString()
+        } else {
+            String.format(java.util.Locale.US, "%.1f", v)
+        }
+    }
+
     fun pointerMove(ownerKey: String, x: Float, y: Float): Boolean = synchronized(dispatchLock) {
         val ptr = slotAllocator.update(ownerKey, x, y) ?: return false
-        return sendRaw("M ${ptr.slot} ${x.toInt()} ${y.toInt()}")
+        return sendRaw("M ${ptr.slot} ${formatCoord(x)} ${formatCoord(y)}")
     }
 
     fun pointerUp(ownerKey: String, x: Float? = null, y: Float? = null): Boolean = synchronized(dispatchLock) {
@@ -479,12 +488,14 @@ class InputDispatcher(
             val existing = slotAllocator.get(OWNER_VIEW)
             if (existing == null) {
                 val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
-                val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
+                val moved = kotlin.math.abs(endX - anchorX) >= 0.05f || kotlin.math.abs(endY - anchorY) >= 0.05f
+                val mOk = if (dOk && moved) pointerMove(OWNER_VIEW, endX, endY) else dOk
                 dOk && mOk
             } else if (needsReanchor) {
                 pointerUp(OWNER_VIEW)
                 val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
-                val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
+                val moved = kotlin.math.abs(endX - anchorX) >= 0.05f || kotlin.math.abs(endY - anchorY) >= 0.05f
+                val mOk = if (dOk && moved) pointerMove(OWNER_VIEW, endX, endY) else dOk
                 dOk && mOk
             } else {
                 pointerMove(OWNER_VIEW, endX, endY)

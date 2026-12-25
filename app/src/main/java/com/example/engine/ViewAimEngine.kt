@@ -46,6 +46,7 @@ class ViewAimEngine {
     private var pendingRelY: Float = 0f
     private var initialized: Boolean = false
     private var viewConfig: FpsViewConfig? = null
+    private var lastConsumeMs: Long = 0L
 
     fun configure(screenWidth: Int, screenHeight: Int, viewNode: KeyNode?) {
         val resolved = viewNode?.resolveControlConfig() as? FpsViewConfig
@@ -70,6 +71,7 @@ class ViewAimEngine {
         pendingRelY = 0f
         smoothedDx = 0f
         smoothedDy = 0f
+        lastConsumeMs = 0L
     }
 
     fun hasPendingDelta(): Boolean = synchronized(lock) {
@@ -95,10 +97,10 @@ class ViewAimEngine {
             )
         } else {
             ViewFrameBounds(
-                minX = screenWidth * 0.53f,
-                maxX = screenWidth * 0.95f,
-                minY = screenHeight * 0.14f,
-                maxY = screenHeight * 0.86f
+                minX = screenWidth * 0.52f,
+                maxX = screenWidth * 0.96f,
+                minY = screenHeight * 0.12f,
+                maxY = screenHeight * 0.88f
             )
         }
     }
@@ -110,16 +112,16 @@ class ViewAimEngine {
     private fun defaultAnchorLocked(): Pair<Float, Float> {
         val cfg = viewConfig
         val bounds = frameBoundsLocked()
-        val rawX = cfg?.anchorXRatio ?: 0.72f
+        val rawX = cfg?.anchorXRatio ?: 0.74f
         val safeXRatio = if (cfg?.customViewFrame == true) {
             rawX.coerceIn((bounds.minX / screenWidth) + 0.02f, (bounds.maxX / screenWidth) - 0.02f)
         } else if (rawX < 0.52f) {
             // Preserve the user's requirement: placing the VIEW badge on the left half still aims on the right half.
-            0.72f
+            0.74f
         } else {
             rawX.coerceIn(0.55f, 0.88f)
         }
-        val safeYRatio = (cfg?.anchorYRatio ?: 0.46f)
+        val safeYRatio = (cfg?.anchorYRatio ?: 0.48f)
             .coerceIn((bounds.minY / screenHeight) + 0.02f, (bounds.maxY / screenHeight) - 0.02f)
         return (safeXRatio * screenWidth) to (safeYRatio * screenHeight)
     }
@@ -134,6 +136,7 @@ class ViewAimEngine {
         anchorY = ay
         smoothedDx = 0f
         smoothedDy = 0f
+        lastConsumeMs = 0L
         initialized = true
     }
 
@@ -143,7 +146,8 @@ class ViewAimEngine {
     fun consumeStep(
         sensitivitySwitched: Boolean,
         overrideSensX: Int? = null,
-        overrideSensY: Int? = null
+        overrideSensY: Int? = null,
+        nowMs: Long = 0L
     ): ViewStepResult? = synchronized(lock) {
         val rawDx0 = pendingRelX
         val rawDy0 = pendingRelY
@@ -152,6 +156,13 @@ class ViewAimEngine {
         pendingRelY = 0f
 
         if (!initialized) resetAnchorLocked()
+
+        // Reset stale smoothing momentum after an idle pause so the next flick starts crisp.
+        if (nowMs > 0L && lastConsumeMs > 0L && (nowMs - lastConsumeMs) >= 80L) {
+            smoothedDx = 0f
+            smoothedDy = 0f
+        }
+        if (nowMs > 0L) lastConsumeMs = nowMs
 
         val cfg = viewConfig
         val rawDx = if (cfg?.invertX == true) -rawDx0 else rawDx0
@@ -176,8 +187,8 @@ class ViewAimEngine {
         } else 1f
 
         val counterAccel = (cfg?.counterAcceleration ?: 0f).coerceIn(0f, 15f)
-        // Higher counterAcceleration makes fast erratic flicks heavier/more controlled (matching UI hint).
-        val dampingFactor = 1f / (1f + (counterAccel * 0.035f) * (mag / 40f).coerceAtMost(1.8f))
+        // Mild damping so fast flicks stay controlled without feeling sluggish or rubbery.
+        val dampingFactor = 1f / (1f + (counterAccel * 0.02f) * (mag / 48f).coerceAtMost(1.5f))
 
         val camSpeed = (cfg?.cameraSpeed ?: 1.0f).coerceIn(0.3f, 2.5f)
         val baseScale = 1.45f * camSpeed * accelGain * dampingFactor
@@ -187,8 +198,11 @@ class ViewAimEngine {
         val stepX: Float
         val stepY: Float
         if (cfg?.smoothAimCurve != false) {
-            smoothedDx = smoothedDx * 0.25f + targetDx * 0.75f
-            smoothedDy = smoothedDy * 0.25f + targetDy * 0.75f
+            // Reset per-axis accumulator immediately on direction reversal so left/right snaps feel instant.
+            val prevX = if (targetDx * smoothedDx < 0f) 0f else smoothedDx
+            val prevY = if (targetDy * smoothedDy < 0f) 0f else smoothedDy
+            smoothedDx = prevX * 0.18f + targetDx * 0.82f
+            smoothedDy = prevY * 0.18f + targetDy * 0.82f
             stepX = smoothedDx
             stepY = smoothedDy
         } else {
@@ -200,7 +214,7 @@ class ViewAimEngine {
 
         val bounds = frameBoundsLocked()
         val preventFreeze = cfg?.preventViewFreeze != false
-        val margin = if (preventFreeze) 24f else 0f
+        val margin = if (preventFreeze) 28f else 0f
 
         val startX = anchorX
         val startY = anchorY
@@ -217,8 +231,12 @@ class ViewAimEngine {
         if (outOfBounds) {
             if (preventFreeze || cfg.onlyReleaseAtEdge != true) {
                 val (rx, ry) = defaultAnchorLocked()
-                val newEndX = (rx + stepX).coerceIn(bounds.minX, bounds.maxX)
-                val newEndY = (ry + stepY).coerceIn(bounds.minY, bounds.maxY)
+                val maxStepX = ((bounds.maxX - bounds.minX) * 0.42f).coerceAtLeast(32f)
+                val maxStepY = ((bounds.maxY - bounds.minY) * 0.42f).coerceAtLeast(32f)
+                val safeStepX = stepX.coerceIn(-maxStepX, maxStepX)
+                val safeStepY = stepY.coerceIn(-maxStepY, maxStepY)
+                val newEndX = (rx + safeStepX).coerceIn(bounds.minX, bounds.maxX)
+                val newEndY = (ry + safeStepY).coerceIn(bounds.minY, bounds.maxY)
                 anchorX = newEndX
                 anchorY = newEndY
                 needsReanchor = true

@@ -39,6 +39,10 @@ object TouchInjectorServer {
 
     private const val MAX_SLOTS = 10
     private const val INJECT_INPUT_EVENT_MODE_ASYNC = 0
+    private const val INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT = 1
+    // Android's standard synthetic virtual device ID (avoids colliding with physical device 0 / real touchscreens)
+    private const val VIRTUAL_DEVICE_ID = -1
+    private const val CURSOR_KEEPER_INTERVAL_MS = 250L
 
     private val active = BooleanArray(MAX_SLOTS)
     private val coordX = FloatArray(MAX_SLOTS)
@@ -50,6 +54,7 @@ object TouchInjectorServer {
     private var iInputManagerService: Any? = null
     private var iWindowManagerService: Any? = null
     private var injectMethod: Method? = null
+    private var setDisplayIdMethod: Method? = null
     private var consecutiveFailures = 0
 
     // Cursor suppression state & cached working strategy kept on a dedicated background thread
@@ -184,11 +189,16 @@ object TouchInjectorServer {
         cursorKeeperThread = Thread {
             while (cursorHideRequested && !Thread.currentThread().isInterrupted) {
                 val fn = activeHideStrategy ?: break
-                runCatching {
-                    fn()
-                    refreshWindowManagerPointerIcon()
+                val stillOk = runCatching { fn() }.getOrDefault(false)
+                if (!stillOk) {
+                    activeHideStrategy = null
+                    cursorHideRequested = false
+                    println("CURSOR:BLOCKED:STRATEGY_LOST")
+                    System.out.flush()
+                    break
                 }
-                runCatching { Thread.sleep(120L) }.onFailure { break }
+                refreshWindowManagerPointerIcon()
+                runCatching { Thread.sleep(CURSOR_KEEPER_INTERVAL_MS) }.onFailure { break }
             }
         }.apply {
             isDaemon = true
@@ -288,6 +298,20 @@ object TouchInjectorServer {
             }
         }
 
+        fun invokeOk(m: Method, target: Any, vararg args: Any?): Boolean {
+            return try {
+                val result = m.invoke(target, *args)
+                when {
+                    m.returnType == Boolean::class.javaPrimitiveType || m.returnType == Boolean::class.javaObjectType ->
+                        result == true
+                    else -> result != false
+                }
+            } catch (t: Throwable) {
+                failures.add("${target.javaClass.simpleName}.${m.name}(${unwrapError(t)})")
+                false
+            }
+        }
+
         val targets = listOfNotNull(iim, im, iwm)
 
         // Strategy 1: Android 14/15/16 unified IInputManager.setPointerIcon(PointerIcon, displayId, deviceId, pointerId, IBinder)
@@ -310,10 +334,9 @@ object TouchInjectorServer {
                         val idsToTry = if (mice.isNotEmpty()) mice + intArrayOf(-1) else intArrayOf(-1)
                         var anyOk = false
                         for (devId in idsToTry) {
-                            val r0 = runCatching { m.invoke(target, icon, 0, devId, 0, null) }.getOrNull()
-                            if (r0 != false) anyOk = true
-                            val rNeg = runCatching { m.invoke(target, icon, 0, devId, -1, null) }.getOrNull()
-                            if (rNeg != false) anyOk = true
+                            // Never treat a thrown SecurityException as success!
+                            if (invokeOk(m, target, icon, 0, devId, 0, null)) anyOk = true
+                            if (invokeOk(m, target, icon, 0, devId, -1, null)) anyOk = true
                         }
                         anyOk
                     }
@@ -334,8 +357,7 @@ object TouchInjectorServer {
                         target.javaClass.getMethod("setCustomPointerIcon", PointerIcon::class.java)
                     }.getOrNull() ?: continue
                     val fn: () -> Boolean = {
-                        m.invoke(target, icon)
-                        true
+                        invokeOk(m, target, icon)
                     }
                     if (tryMethod("${target.javaClass.simpleName}.setCustomPointerIcon($iconLabel)", fn) != null) {
                         winning = "${target.javaClass.simpleName}.setCustomPointerIcon($iconLabel)" to fn
@@ -353,8 +375,7 @@ object TouchInjectorServer {
                     target.javaClass.getMethod("setPointerIconType", Int::class.javaPrimitiveType)
                 }.getOrNull() ?: continue
                 val fn: () -> Boolean = {
-                    m.invoke(target, 0)
-                    true
+                    invokeOk(m, target, 0)
                 }
                 if (tryMethod("${target.javaClass.simpleName}.setPointerIconType", fn) != null) {
                     winning = "${target.javaClass.simpleName}.setPointerIconType(NULL)" to fn
@@ -370,8 +391,7 @@ object TouchInjectorServer {
                     target.javaClass.getMethod("setPointerVisible", Boolean::class.javaPrimitiveType)
                 }.getOrNull() ?: continue
                 val fn: () -> Boolean = {
-                    m.invoke(target, false)
-                    true
+                    invokeOk(m, target, false)
                 }
                 if (tryMethod("${target.javaClass.simpleName}.setPointerVisible", fn) != null) {
                     winning = "${target.javaClass.simpleName}.setPointerVisible(false)" to fn
@@ -388,7 +408,7 @@ object TouchInjectorServer {
         } else {
             stopCursorKeeper()
             activeHideStrategy = null
-            val detail = failures.take(2).joinToString(";").ifBlank { "UNSUPPORTED_BY_ROM" }
+            val detail = failures.distinct().take(2).joinToString(";").ifBlank { "UNSUPPORTED_BY_ROM" }
             println("CURSOR:BLOCKED:$detail")
         }
         System.out.flush()
@@ -435,6 +455,10 @@ object TouchInjectorServer {
     }
 
     private fun initInputInjector(): Boolean {
+        setDisplayIdMethod = runCatching {
+            MotionEvent::class.java.getMethod("setDisplayId", Int::class.javaPrimitiveType)
+        }.getOrNull()
+
         runCatching {
             val globalClass = Class.forName("android.hardware.input.InputManagerGlobal")
             val getInstance = globalClass.getMethod("getInstance")
@@ -565,13 +589,18 @@ object TouchInjectorServer {
             coords[pIdx].x = coordX[slot]
             coords[pIdx].y = coordY[slot]
             coords[pIdx].pressure = 1.0f
-            coords[pIdx].size = 1.0f
+            coords[pIdx].size = 0.05f
+            coords[pIdx].touchMajor = 8.0f
+            coords[pIdx].touchMinor = 8.0f
+            coords[pIdx].toolMajor = 8.0f
+            coords[pIdx].toolMinor = 8.0f
             pIdx++
         }
 
+        val safeEventTime = if (eventTime < gestureDownTime) gestureDownTime else eventTime
         val event = MotionEvent.obtain(
             gestureDownTime,
-            eventTime,
+            safeEventTime,
             action,
             count,
             props,
@@ -580,13 +609,23 @@ object TouchInjectorServer {
             0,
             1.0f,
             1.0f,
-            0,
+            VIRTUAL_DEVICE_ID,
             0,
             InputDevice.SOURCE_TOUCHSCREEN,
             0
         )
+        runCatching { setDisplayIdMethod?.invoke(event, 0) }
+
+        val masked = action and MotionEvent.ACTION_MASK
+        // Wait for state transitions so InputDispatcher strictly orders multi-finger DOWN/UP pairs;
+        // stream continuous MOVE events asynchronously for zero-latency camera/joystick smoothness.
+        val injectMode = if (masked == MotionEvent.ACTION_MOVE) {
+            INJECT_INPUT_EVENT_MODE_ASYNC
+        } else {
+            INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT
+        }
         val ok = runCatching {
-            val result = method.invoke(im, event, INJECT_INPUT_EVENT_MODE_ASYNC)
+            val result = method.invoke(im, event, injectMode)
             result != false
         }.onFailure { err ->
             println("ERR:INJECT_EXCEPTION:${err.javaClass.simpleName}")
@@ -596,9 +635,33 @@ object TouchInjectorServer {
 
         if (!ok) {
             consecutiveFailures++
-            if (consecutiveFailures == 1 || consecutiveFailures % 20 == 0) {
-                println("ERR:INJECT_REJECTED:$consecutiveFailures")
+            if (consecutiveFailures == 1 || consecutiveFailures % 15 == 0) {
+                println("ERR:INJECT_REJECTED:$consecutiveFailures:action=$masked:ptrs=$count")
                 System.out.flush()
+            }
+            // Attempt clean state recovery if InputDispatcher repeatedly rejects events (e.g. desynced down state).
+            if (consecutiveFailures == 5 && masked != MotionEvent.ACTION_CANCEL) {
+                runCatching {
+                    val cancelEv = MotionEvent.obtain(
+                        gestureDownTime,
+                        nextEventTime(forceBump = true),
+                        MotionEvent.ACTION_CANCEL,
+                        count,
+                        props,
+                        coords,
+                        0,
+                        0,
+                        1.0f,
+                        1.0f,
+                        VIRTUAL_DEVICE_ID,
+                        0,
+                        InputDevice.SOURCE_TOUCHSCREEN,
+                        0
+                    )
+                    setDisplayIdMethod?.invoke(cancelEv, 0)
+                    method.invoke(im, cancelEv, INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT)
+                    cancelEv.recycle()
+                }
             }
         } else {
             consecutiveFailures = 0
