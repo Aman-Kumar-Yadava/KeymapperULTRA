@@ -1,0 +1,585 @@
+package com.example.ui.screens.editor
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoMode
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.ControlCamera
+import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Swipe
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.ComponentType
+import com.example.data.model.KeyNode
+import com.example.data.model.NodeColorTag
+import com.example.engine.KeyLabelMapper
+import com.example.ui.EditorUiState
+import com.example.ui.components.colorForNodeTag
+import com.example.ui.theme.KfConfigBlue
+import com.example.ui.theme.KfCyanAccent
+import com.example.ui.theme.KfEmeraldConnected
+import com.example.ui.theme.KfIndigoBright
+import com.example.ui.theme.KfIndigoPrimary
+import com.example.ui.theme.KfMagentaDeep
+import com.example.ui.theme.KfMagentaMacro
+import com.example.ui.theme.KfMidnight
+import com.example.ui.theme.KfPanelSurface
+import com.example.ui.theme.KfTextPrimary
+import com.example.ui.theme.KfTextSecondary
+import kotlin.math.roundToInt
+
+@Composable
+fun KeymapEditorScreen(
+    state: EditorUiState,
+    onSelectNode: (Int?) -> Unit,
+    onMoveNode: (Int, Float, Float) -> Unit,
+    onUpdateNode: (Int, (KeyNode) -> KeyNode) -> Unit,
+    onDeleteNode: (Int) -> Unit,
+    onOpenAddDialog: () -> Unit,
+    onCloseAddDialog: () -> Unit,
+    onAddComponent: (ComponentType) -> Unit,
+    onToggleTestMode: () -> Unit,
+    onKeyTestTriggered: (String) -> Unit,
+    onSave: () -> Unit,
+    onShare: () -> Unit,
+    onImportJson: (String) -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler {
+        when {
+            state.isAddComponentDialogOpen -> onCloseAddDialog()
+            state.selectedNodeIndex != null -> onSelectNode(null)
+            else -> onExit()
+        }
+    }
+
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importText by remember { mutableStateOf("") }
+    var activeRippleNodeIndex by remember { mutableStateOf<Int?>(null) }
+
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(state.isTestMode) {
+        if (state.isTestMode) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(KfMidnight)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { ev ->
+                if (state.isTestMode && ev.type == KeyEventType.KeyDown) {
+                    val code = ev.nativeKeyEvent.keyCode
+                    val label = KeyLabelMapper.labelForKeyCode(code)
+                    val matchedIdx = state.nodes.indexOfFirst {
+                        it.hotkeyCode == code || it.hotkeyLabel.equals(label, ignoreCase = true)
+                    }
+                    if (matchedIdx >= 0) {
+                        activeRippleNodeIndex = matchedIdx
+                        onKeyTestTriggered("Triggered: ${state.nodes[matchedIdx].label} ($label)")
+                    } else {
+                        onKeyTestTriggered("Pressed: $label (unmapped)")
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+    ) {
+        val isWide = maxWidth >= 600.dp
+        val density = LocalDensity.current
+        val selectedNode = state.selectedNodeIndex?.let { state.nodes.getOrNull(it) }
+
+        // Background arena image mimicking in-game overlay editor
+        val previewPainter = if (LocalInspectionMode.current) {
+            painterResource(R.drawable.img_editor_arena_bg)
+        } else null
+        AsyncImage(
+            model = R.drawable.img_editor_arena_bg,
+            contentDescription = stringResource(R.string.cd_arena_preview),
+            placeholder = previewPainter,
+            error = previewPainter,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(0.76f)
+        )
+
+        // Subtle crosshair & grid lines so node alignment feels surgical
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val midX = size.width / 2f
+            val midY = size.height / 2f
+            drawLine(
+                color = KfCyanAccent.copy(alpha = 0.14f),
+                start = Offset(midX, 0f),
+                end = Offset(midX, size.height),
+                strokeWidth = 1f
+            )
+            drawLine(
+                color = KfCyanAccent.copy(alpha = 0.14f),
+                start = Offset(0f, midY),
+                end = Offset(size.width, midY),
+                strokeWidth = 1f
+            )
+
+            // Draw swipe arrows for SWIPE nodes
+            state.nodes.forEach { n ->
+                if (n.componentType == ComponentType.SWIPE) {
+                    val start = Offset(n.xRatio * size.width, n.yRatio * size.height)
+                    val end = Offset(n.endXRatio * size.width, n.endYRatio * size.height)
+                    drawLine(
+                        color = colorForNodeTag(n.colorTag).copy(alpha = 0.85f),
+                        start = start,
+                        end = end,
+                        strokeWidth = 4f
+                    )
+                    drawCircle(
+                        color = colorForNodeTag(n.colorTag),
+                        radius = 8f,
+                        center = end
+                    )
+                }
+            }
+        }
+
+        // Interactive Canvas Area for Draggable Key Nodes
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = null,
+                    indication = null,
+                    onClick = { onSelectNode(null) }
+                )
+        ) {
+            val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+
+            state.nodes.forEachIndexed { index, node ->
+                val isSelected = index == state.selectedNodeIndex
+                val isRippling = index == activeRippleNodeIndex
+                val diameterDp = (node.radiusDp * 2f).dp
+                val diameterPx = with(density) { diameterDp.toPx() }
+                val posX = (node.xRatio * canvasWidthPx - diameterPx / 2f).roundToInt()
+                val posY = (node.yRatio * canvasHeightPx - diameterPx / 2f).roundToInt()
+
+                OverlayNodeBadge(
+                    node = node,
+                    isSelected = isSelected,
+                    isRippling = isRippling,
+                    opacity = if (isSelected || isRippling) 1f else state.overlayOpacity,
+                    modifier = Modifier
+                        .offset { IntOffset(posX, posY) }
+                        .size(diameterDp)
+                        .pointerInput(index, canvasWidthPx, canvasHeightPx, state.isTestMode) {
+                            if (!state.isTestMode) {
+                                detectDragGestures(
+                                    onDragStart = { onSelectNode(index) },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val curX = node.xRatio * canvasWidthPx + dragAmount.x
+                                        val curY = node.yRatio * canvasHeightPx + dragAmount.y
+                                        onMoveNode(
+                                            index,
+                                            (curX / canvasWidthPx).coerceIn(0.04f, 0.96f),
+                                            (curY / canvasHeightPx).coerceIn(0.06f, 0.94f)
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        .clickable {
+                            if (state.isTestMode) {
+                                activeRippleNodeIndex = index
+                                onKeyTestTriggered("Tapped: ${node.label} [${node.hotkeyLabel}]")
+                            } else {
+                                onSelectNode(index)
+                            }
+                        }
+                        .testTag("editor_node_$index")
+                )
+            }
+        }
+
+        // Top Floating Cyber Toolbar mirroring Reference Screenshot 3 (Exit / Add component / Save / Share / Import)
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp, start = 12.dp, end = 12.dp)
+        ) {
+            Surface(
+                color = KfConfigBlue.copy(alpha = 0.92f),
+                shape = CutCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp, topStart = 4.dp, topEnd = 4.dp),
+                border = BorderStroke(1.5.dp, KfCyanAccent.copy(alpha = 0.75f)),
+                shadowElevation = 8.dp
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    ToolbarAction("Exit", onClick = onExit, testTag = "editor_exit_button")
+                    ToolbarDivider()
+                    ToolbarAction("Add\ncomponent", onClick = onOpenAddDialog, accent = true, testTag = "editor_add_button")
+                    ToolbarDivider()
+                    ToolbarAction(
+                        if (state.hasUnsavedChanges) "Save*" else "Save",
+                        onClick = onSave,
+                        accent = state.hasUnsavedChanges,
+                        testTag = "editor_save_button"
+                    )
+                    ToolbarDivider()
+                    ToolbarAction("Share", onClick = onShare, testTag = "editor_share_button")
+                    ToolbarDivider()
+                    ToolbarAction("Import", onClick = { showImportDialog = true }, testTag = "editor_import_button")
+                    ToolbarDivider()
+                    ToolbarAction(
+                        if (state.isTestMode) "Testing" else "Test",
+                        onClick = onToggleTestMode,
+                        accent = state.isTestMode,
+                        testTag = "editor_test_button"
+                    )
+                }
+            }
+        }
+
+        // Active Test Mode status strip OR game label badge
+        Surface(
+            color = if (state.isTestMode) KfEmeraldConnected.copy(alpha = 0.25f)
+            else KfMidnight.copy(alpha = 0.72f),
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(
+                1.dp,
+                if (state.isTestMode) KfEmeraldConnected else KfIndigoBright.copy(alpha = 0.5f)
+            ),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayCircleOutline,
+                    contentDescription = null,
+                    tint = if (state.isTestMode) KfEmeraldConnected else KfCyanAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (state.isTestMode) {
+                        state.lastTriggeredLabel ?: "Test Mode: press keyboard keys or tap nodes"
+                    } else {
+                        "${state.gameName} • ${state.nodes.size} controls (drag to move, tap to edit)"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = KfTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // Right-side Configuration Panel (Wide / Landscape — exact match to Screenshots 2 & 4!)
+        if (isWide) {
+            AnimatedVisibility(
+                visible = selectedNode != null && !state.isTestMode,
+                enter = slideInHorizontally { it } + fadeIn(),
+                exit = slideOutHorizontally { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.CenterEnd)
+            ) {
+                if (selectedNode != null && state.selectedNodeIndex != null) {
+                    NodeConfigPanel(
+                        node = selectedNode,
+                        onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
+                        onDelete = { onDeleteNode(state.selectedNodeIndex) },
+                        onClose = { onSelectNode(null) },
+                        modifier = Modifier
+                            .fillMaxWidth(0.46f)
+                            .fillMaxHeight()
+                    )
+                }
+            }
+        } else {
+            // Compact portrait bottom sheet configuration panel
+            AnimatedVisibility(
+                visible = selectedNode != null && !state.isTestMode,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                if (selectedNode != null && state.selectedNodeIndex != null) {
+                    NodeConfigPanel(
+                        node = selectedNode,
+                        onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
+                        onDelete = { onDeleteNode(state.selectedNodeIndex) },
+                        onClose = { onSelectNode(null) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.58f)
+                            .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                    )
+                }
+            }
+        }
+    }
+
+    if (state.isAddComponentDialogOpen) {
+        AddComponentModal(
+            onSelect = onAddComponent,
+            onDismiss = onCloseAddDialog
+        )
+    }
+
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            containerColor = KfPanelSurface,
+            title = { Text("Import Keymap JSON", color = KfTextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = importText,
+                    onValueChange = { importText = it },
+                    placeholder = { Text("Paste exported KeyForge JSON here…") },
+                    minLines = 5,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onImportJson(importText)
+                        showImportDialog = false
+                        importText = ""
+                    }
+                ) { Text("Import") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ToolbarAction(
+    label: String,
+    onClick: () -> Unit,
+    accent: Boolean = false,
+    testTag: String
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (accent) KfCyanAccent.copy(alpha = 0.24f) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp)
+            .testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (accent) KfCyanAccent else KfTextPrimary,
+            textAlign = TextAlign.Center,
+            fontWeight = FontWeight.Bold,
+            maxLines = 2
+        )
+    }
+}
+
+@Composable
+private fun ToolbarDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(26.dp)
+            .background(Color.White.copy(alpha = 0.28f))
+    )
+}
+
+@Composable
+private fun OverlayNodeBadge(
+    node: KeyNode,
+    isSelected: Boolean,
+    isRippling: Boolean,
+    opacity: Float,
+    modifier: Modifier = Modifier
+) {
+    val accent = colorForNodeTag(node.colorTag)
+    val fill = when {
+        isRippling -> KfEmeraldConnected.copy(alpha = 0.65f)
+        node.colorTag == NodeColorTag.MAGENTA -> KfMagentaDeep.copy(alpha = 0.72f)
+        node.componentType == ComponentType.FPS_VIEW -> KfIndigoPrimary.copy(alpha = 0.68f)
+        else -> KfMidnight.copy(alpha = 0.68f)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .alpha(opacity)
+            .clip(CircleShape)
+            .background(fill)
+            .border(
+                width = if (isSelected || isRippling) 2.5.dp else 1.5.dp,
+                color = if (isSelected) Color.White else if (isRippling) KfEmeraldConnected else accent,
+                shape = CircleShape
+            )
+    ) {
+        when (node.componentType) {
+            ComponentType.JOYSTICK -> {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.ControlCamera,
+                        contentDescription = "Joystick",
+                        tint = accent,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = "WASD",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KfTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            ComponentType.FPS_VIEW -> {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Rounded.CenterFocusStrong,
+                        contentDescription = "FPS View",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = node.switchMouseHotkey.ifBlank { "View" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KfTextPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+            ComponentType.FREE_LOOK -> {
+                Icon(Icons.Rounded.Visibility, contentDescription = "Free look", tint = accent, modifier = Modifier.size(20.dp))
+            }
+            ComponentType.MOUSE_SCROLL -> {
+                Icon(Icons.Rounded.Mouse, contentDescription = "Mouse scroll", tint = accent, modifier = Modifier.size(20.dp))
+            }
+            ComponentType.SWIPE -> {
+                Icon(Icons.Rounded.Swipe, contentDescription = "Swipe", tint = accent, modifier = Modifier.size(20.dp))
+            }
+            ComponentType.MACRO -> {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Icons.Rounded.AutoMode, contentDescription = "Macro", tint = KfTextPrimary, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = node.hotkeyLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KfTextPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+            else -> {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = if (node.colorTag == NodeColorTag.MAGENTA && node.label.length <= 6) node.label else node.hotkeyLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = KfTextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (node.label != node.hotkeyLabel && node.colorTag != NodeColorTag.MAGENTA) {
+                        Text(
+                            text = node.label.take(6),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent.copy(alpha = 0.9f),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

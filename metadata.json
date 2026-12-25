@@ -1,0 +1,6 @@
+{
+  "name": "KeyForge",
+  "description": "Keyboard and mouse keymapper with Root or Shizuku support, floating game overlay editor, FPS view tuning, macros, and profile sharing for mobile shooters.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">KeyForge</string>
+    <string name="overlay_channel_name">KeyForge Overlay</string>
+    <string name="overlay_channel_desc">Keeps the floating keymapper control icon visible over your game.</string>
+    <string name="overlay_notif_title">KeyForge Overlay Active</string>
+    <string name="overlay_notif_text">Tap the floating bubble in-game to edit your key mapping.</string>
+    <string name="overlay_action_stop">Stop</string>
+    <string name="overlay_action_edit">Edit Map</string>
+    <string name="cd_floating_bubble">KeyForge overlay menu</string>
+    <string name="cd_game_icon">Game icon</string>
+    <string name="cd_hero_banner">KeyForge keyboard and mouse controller</string>
+    <string name="cd_arena_preview">Arena overlay preview backdrop</string>
+</resources>

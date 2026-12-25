@@ -1,0 +1,174 @@
+package com.example.data.model
+
+import android.graphics.drawable.Drawable
+
+enum class ComponentType(val displayName: String, val shortDesc: String) {
+    TOUCH("Touch", "Simulates screen touching with Press, Tap, Crazy Tap, Down/Up, Up Trigger, or Hold."),
+    SWIPE("Swipe", "Performs a directional finger swipe from start to end point with configurable duration."),
+    MOUSE_SCROLL("Mouse Scroll", "Maps mouse wheel up/down to weapon cycling, zooming, or list scrolling."),
+    MACRO("Macro", "Executes a timed sequence of taps, swipes, and delays from a single hotkey."),
+    JOYSTICK("Joystick", "Maps WASD or Arrow keys to smooth virtual analog joystick movement."),
+    FPS_VIEW("FPS View", "Locks mouse pointer and converts delta movement into 360-degree camera aim."),
+    FREE_LOOK("Free Look", "Simulates the eye-button drag to look around without changing move direction."),
+    MOUSE_PICK("Mouse Pick", "Temporarily unlocks cursor to click loot boxes, map markers, or inventory."),
+    AIM_SCOPE("Aim / Scope", "Specialized trigger that can switch FPS sensitivity while aiming down sights.")
+}
+
+enum class TouchBehaviorType(val label: String, val help: String) {
+    PRESS("Press", "Holds the screen touch down for as long as the key is pressed."),
+    TAP("Tap", "Sends a quick single tap each time the hotkey is pressed down."),
+    CRAZY_TAP("Crazy Tap", "Rapidly taps the screen at the selected CPS while holding the key."),
+    DOWN_UP_TAP("Down/Up Tap", "Sends one tap on key down and another tap on key release."),
+    UP_TRIGGER("Up Trigger", "Triggers a tap strictly when the hotkey is released."),
+    HOLD("Hold", "Toggles the virtual touch down on first press and up on second press.")
+}
+
+enum class MouseDisplayPosition(val label: String) {
+    CENTER("Center"),
+    CUSTOMIZED("Customized"),
+    LAST_HIDDEN("Last-Hidden")
+}
+
+enum class SensitivitySwitchMode(val label: String) {
+    LONG_PRESS("Long Press"),
+    CLICK("Click")
+}
+
+enum class NodeColorTag {
+    CYAN,
+    INDIGO,
+    MAGENTA,
+    EMERALD,
+    AMBER
+}
+
+enum class EnginePreference(val label: String) {
+    AUTO("Auto"),
+    SHIZUKU("Shizuku"),
+    ROOT("Root (su)"),
+    LAYOUT_ONLY("Layout Only")
+}
+
+enum class ActiveEngineState(val label: String) {
+    ROOT_READY("Root Active"),
+    SHIZUKU_READY("Shizuku Active"),
+    SHIZUKU_PERMISSION_NEEDED("Shizuku Permission Needed"),
+    SHIZUKU_NOT_RUNNING("Shizuku Installed (Not Running)"),
+    LAYOUT_ONLY("Layout Mode"),
+    UNAVAILABLE("No Engine Detected")
+}
+
+data class MacroStep(
+    val type: String = "TAP", // TAP, SWIPE, DELAY
+    val xRatio: Float = 0.5f,
+    val yRatio: Float = 0.5f,
+    val endXRatio: Float = 0.5f,
+    val endYRatio: Float = 0.5f,
+    val durationMs: Int = 80
+)
+
+data class KeyNode(
+    val id: Long = 0L,
+    val profileId: Long = 0L,
+    val componentType: ComponentType = ComponentType.TOUCH,
+    val label: String = "K",
+    val hotkeyCode: Int = 0,
+    val hotkeyLabel: String = "Unset",
+    val xRatio: Float = 0.5f,
+    val yRatio: Float = 0.5f,
+    val endXRatio: Float = 0.62f,
+    val endYRatio: Float = 0.5f,
+    val radiusDp: Float = 26f,
+    val touchType: TouchBehaviorType = TouchBehaviorType.PRESS,
+    val crazyTapCps: Int = 12,
+    val resetViewFinger: Boolean = false,
+    val resetJoystick: Boolean = false,
+    val switchMouseDisplay: Boolean = false,
+    val colorTag: NodeColorTag = NodeColorTag.INDIGO,
+    // FPS View / Sensitivity settings
+    val switchMouseHotkey: String = "Mouse-M",
+    val resetViewHotkey: String = "Return",
+    val mouseDisplayPosition: MouseDisplayPosition = MouseDisplayPosition.CENTER,
+    val customViewFrame: Boolean = false,
+    val sensitivityX: Int = 104,
+    val sensitivityY: Int = 118,
+    val linkSensitivity: Boolean = false,
+    val switchSensitivityHotkey: String = "",
+    val switchSensitivityMode: SensitivitySwitchMode = SensitivitySwitchMode.LONG_PRESS,
+    val switchedSensitivityX: Int = 411,
+    val switchedSensitivityY: Int = 412,
+    val onlyReleaseAtEdge: Boolean = false,
+    val releaseDelayMs: Int = 0,
+    val pressDelayMs: Int = 15,
+    val counterAcceleration: Float = 6.0f,
+    val preventViewFreeze: Boolean = false,
+    val smoothAimCurve: Boolean = true,
+    val swipeDurationMs: Int = 180,
+    val macroStepsJson: String = "[]"
+)
+
+data class KeymapProfile(
+    val id: Long = 0L,
+    val gamePackageName: String,
+    val name: String,
+    val description: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val overlayOpacity: Float = 0.72f,
+    val showKeyLabels: Boolean = true,
+    val isActive: Boolean = false,
+    val nodes: List<KeyNode> = emptyList()
+)
+
+data class GameEntry(
+    val packageName: String,
+    val displayName: String,
+    val category: String = "Action / Shooter",
+    val lastPlayedAt: Long = 0L,
+    val activeProfileId: Long = 0L,
+    val isFavorite: Boolean = false
+)
+
+data class InstalledAppInfo(
+    val packageName: String,
+    val label: String,
+    val icon: Drawable?,
+    val isKnownGame: Boolean,
+    val categoryHint: String
+)
+
+data class PresetTemplate(
+    val id: String,
+    val title: String,
+    val gameLabel: String,
+    val description: String,
+    val keyCount: Int,
+    val recommendedFor: List<String>,
+    val accentTag: NodeColorTag,
+    val nodes: List<KeyNode>
+)
+
+data class SystemStatusSnapshot(
+    val rootAvailable: Boolean = false,
+    val rootGranted: Boolean = false,
+    val shizukuInstalled: Boolean = false,
+    val shizukuRunning: Boolean = false,
+    val shizukuPermissionGranted: Boolean = false,
+    val overlayPermissionGranted: Boolean = false,
+    val notificationPermissionGranted: Boolean = false,
+    val connectedKeyboardName: String? = null,
+    val connectedMouseName: String? = null,
+    val activeEngine: ActiveEngineState = ActiveEngineState.UNAVAILABLE,
+    val lastCheckMessage: String = "Tap Recheck to probe Root and Shizuku."
+)
+
+data class AppPreferences(
+    val setupCompleted: Boolean = false,
+    val enginePreference: EnginePreference = EnginePreference.AUTO,
+    val defaultOverlayOpacity: Float = 0.72f,
+    val bubbleSizeDp: Float = 48f,
+    val hapticsEnabled: Boolean = true,
+    val showTouchRipples: Boolean = true,
+    val autoStartOverlayOnLaunch: Boolean = true,
+    val highPollingMode: Boolean = true
+)

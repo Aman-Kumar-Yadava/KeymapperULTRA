@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="kf_midnight">#FF0A0E21</color>
+    <color name="kf_indigo_panel">#FF161D42</color>
+    <color name="kf_electric_indigo">#FF4F5BFF</color>
+    <color name="kf_cyber_cyan">#FF38BDF8</color>
+    <color name="kf_emerald">#FF10B981</color>
+    <color name="kf_magenta">#FFD946EF</color>
+    <color name="kf_amber">#FFF59E0B</color>
+    <color name="kf_white">#FFFFFFFF</color>
+</resources>
