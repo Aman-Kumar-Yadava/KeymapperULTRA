@@ -35,6 +35,9 @@ object ProfileSerializer {
             obj.put("radiusDp", n.radiusDp.toDouble())
             obj.put("touchType", n.touchType.name)
             obj.put("crazyTapCps", n.crazyTapCps)
+            obj.put("loopIntervalMs", n.loopIntervalMs)
+            obj.put("loopTapDurationMs", n.loopTapDurationMs)
+            obj.put("loopMaxDurationMs", n.loopMaxDurationMs)
             obj.put("resetViewFinger", n.resetViewFinger)
             obj.put("resetJoystick", n.resetJoystick)
             obj.put("switchMouseDisplay", n.switchMouseDisplay)
@@ -91,10 +94,14 @@ object ProfileSerializer {
                             endXRatio = o.optDouble("endXRatio", 0.6).toFloat().coerceIn(0.03f, 0.97f),
                             endYRatio = o.optDouble("endYRatio", 0.5).toFloat().coerceIn(0.05f, 0.95f),
                             radiusDp = o.optDouble("radiusDp", 24.0).toFloat().coerceIn(16f, 54f),
-                            touchType = runCatching {
-                                TouchBehaviorType.valueOf(o.optString("touchType", "PRESS"))
-                            }.getOrDefault(TouchBehaviorType.PRESS),
-                            crazyTapCps = o.optInt("crazyTapCps", 12).coerceIn(2, 30),
+                            touchType = when (val raw = o.optString("touchType", "TAP")) {
+                                "CRAZY_TAP" -> TouchBehaviorType.LOOP_TAP
+                                else -> runCatching { TouchBehaviorType.valueOf(raw) }.getOrDefault(TouchBehaviorType.TAP)
+                            },
+                            crazyTapCps = o.optInt("crazyTapCps", 10).coerceIn(1, 30),
+                            loopIntervalMs = o.optInt("loopIntervalMs", 80).coerceIn(15, 2000),
+                            loopTapDurationMs = o.optInt("loopTapDurationMs", 35).coerceIn(10, 500),
+                            loopMaxDurationMs = o.optInt("loopMaxDurationMs", 0).coerceIn(0, 15000),
                             resetViewFinger = o.optBoolean("resetViewFinger", false),
                             resetJoystick = o.optBoolean("resetJoystick", false),
                             switchMouseDisplay = o.optBoolean("switchMouseDisplay", false),

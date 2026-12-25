@@ -23,6 +23,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.lang.reflect.Method
 
 class PrivilegeManager(private val context: Context) {
 
@@ -37,13 +38,28 @@ class PrivilegeManager(private val context: Context) {
     private var rootProcess: Process? = null
     private var rootWriter: OutputStreamWriter? = null
 
+    private var shizukuShellProcess: Process? = null
+    private var shizukuWriter: OutputStreamWriter? = null
+
     private var currentPreference: EnginePreference = EnginePreference.AUTO
+
+    private val shizukuNewProcessMethod: Method? by lazy {
+        runCatching {
+            Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            ).apply { isAccessible = true }
+        }.getOrNull()
+    }
 
     private val shizukuBinderReceivedListener = Shizuku.OnBinderReceivedListener {
         refreshStatusSync(currentPreference, "Shizuku binder connected.")
     }
 
     private val shizukuBinderDeadListener = Shizuku.OnBinderDeadListener {
+        closeShizukuShell()
         refreshStatusSync(currentPreference, "Shizuku binder disconnected.")
     }
 
@@ -74,6 +90,7 @@ class PrivilegeManager(private val context: Context) {
             Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         }
         closeRootShell()
+        closeShizukuShell()
     }
 
     suspend fun refreshStatus(
@@ -119,11 +136,11 @@ class PrivilegeManager(private val context: Context) {
         )
 
         val summary = when (activeEngine) {
-            ActiveEngineState.ROOT_READY -> "Root shell verified. Ready to inject input events."
-            ActiveEngineState.SHIZUKU_READY -> "Shizuku binder authorized. Ready for non-root injection."
+            ActiveEngineState.ROOT_READY -> "Root shell verified. Live evdev capture & injection ready."
+            ActiveEngineState.SHIZUKU_READY -> "Shizuku authorized. Live ADB-shell input injection ready."
             ActiveEngineState.SHIZUKU_PERMISSION_NEEDED -> "Shizuku is running. Tap Grant Shizuku to authorize."
             ActiveEngineState.SHIZUKU_NOT_RUNNING -> "Shizuku app detected. Start Shizuku via Wireless Debugging."
-            ActiveEngineState.LAYOUT_ONLY -> "Layout Mode active. You can map games and edit overlays."
+            ActiveEngineState.LAYOUT_ONLY -> "Layout Mode active. Map controls freely; enable Root/Shizuku for live in-game input."
             ActiveEngineState.UNAVAILABLE -> if (rootBinaryFound) {
                 "Root binary detected. Tap Grant Root or start Shizuku."
             } else {
@@ -232,6 +249,37 @@ class PrivilegeManager(private val context: Context) {
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
+    /**
+     * Opens a streaming privileged process (used for `getevent -l` live capture)
+     * through whichever backend is active: Root (`su`) OR Shizuku (`adb shell`).
+     */
+    fun openPrivilegedStreamProcess(shellCommand: String): Process? {
+        return when (_status.value.activeEngine) {
+            ActiveEngineState.ROOT_READY -> {
+                runCatching {
+                    ProcessBuilder("su", "-c", shellCommand).redirectErrorStream(true).start()
+                }.getOrNull()
+            }
+            ActiveEngineState.SHIZUKU_READY -> {
+                openShizukuProcess(arrayOf("sh", "-c", shellCommand))
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Executes a shell command (e.g. `input tap X Y` or `input swipe ...`) over a persistent
+     * low-latency Root or Shizuku shell pipe.
+     */
+    @Synchronized
+    fun executePrivilegedCommand(command: String): Boolean {
+        return when (_status.value.activeEngine) {
+            ActiveEngineState.ROOT_READY -> executeRootCommand(command)
+            ActiveEngineState.SHIZUKU_READY -> executeShizukuShellCommand(command)
+            else -> false
+        }
+    }
+
     @Synchronized
     fun executeRootCommand(command: String): Boolean {
         if (!_status.value.rootGranted) return false
@@ -247,6 +295,33 @@ class PrivilegeManager(private val context: Context) {
         }
     }
 
+    @Synchronized
+    private fun executeShizukuShellCommand(command: String): Boolean {
+        return runCatching {
+            val writer = ensureShizukuWriter()
+            if (writer != null) {
+                writer.write(command)
+                writer.write("\n")
+                writer.flush()
+                true
+            } else {
+                // One-shot fallback via Shizuku newProcess
+                val proc = openShizukuProcess(arrayOf("sh", "-c", command)) ?: return false
+                proc.waitFor() == 0
+            }
+        }.getOrElse {
+            closeShizukuShell()
+            false
+        }
+    }
+
+    private fun openShizukuProcess(args: Array<String>): Process? {
+        val m = shizukuNewProcessMethod ?: return null
+        return runCatching {
+            m.invoke(null, args, null, null) as? Process
+        }.getOrNull()
+    }
+
     private fun ensureRootWriter(): OutputStreamWriter? {
         val existing = rootProcess
         if (existing != null && runCatching { existing.exitValue() }.isFailure) {
@@ -259,11 +334,30 @@ class PrivilegeManager(private val context: Context) {
         }.getOrNull()
     }
 
+    private fun ensureShizukuWriter(): OutputStreamWriter? {
+        val existing = shizukuShellProcess
+        if (existing != null && runCatching { existing.exitValue() }.isFailure) {
+            return shizukuWriter
+        }
+        return runCatching {
+            val proc = openShizukuProcess(arrayOf("sh")) ?: return null
+            shizukuShellProcess = proc
+            OutputStreamWriter(proc.outputStream).also { shizukuWriter = it }
+        }.getOrNull()
+    }
+
     private fun closeRootShell() {
         runCatching { rootWriter?.close() }
         runCatching { rootProcess?.destroy() }
         rootWriter = null
         rootProcess = null
+    }
+
+    private fun closeShizukuShell() {
+        runCatching { shizukuWriter?.close() }
+        runCatching { shizukuShellProcess?.destroy() }
+        shizukuWriter = null
+        shizukuShellProcess = null
     }
 
     private fun verifyRootShell(): Boolean {

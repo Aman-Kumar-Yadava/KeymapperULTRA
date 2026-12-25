@@ -2,25 +2,33 @@ package com.example.data.model
 
 import android.graphics.drawable.Drawable
 
-enum class ComponentType(val displayName: String, val shortDesc: String) {
-    TOUCH("Touch", "Simulates screen touching with Press, Tap, Crazy Tap, Down/Up, Up Trigger, or Hold."),
-    SWIPE("Swipe", "Performs a directional finger swipe from start to end point with configurable duration."),
-    MOUSE_SCROLL("Mouse Scroll", "Maps mouse wheel up/down to weapon cycling, zooming, or list scrolling."),
-    MACRO("Macro", "Executes a timed sequence of taps, swipes, and delays from a single hotkey."),
-    JOYSTICK("Joystick", "Maps WASD or Arrow keys to smooth virtual analog joystick movement."),
-    FPS_VIEW("FPS View", "Locks mouse pointer and converts delta movement into 360-degree camera aim."),
-    FREE_LOOK("Free Look", "Simulates the eye-button drag to look around without changing move direction."),
-    MOUSE_PICK("Mouse Pick", "Temporarily unlocks cursor to click loot boxes, map markers, or inventory."),
-    AIM_SCOPE("Aim / Scope", "Specialized trigger that can switch FPS sensitivity while aiming down sights.")
+enum class ButtonCategory(val displayName: String) {
+    MOVEMENT("Movement"),
+    AIM_CAMERA("Aim & View"),
+    COMBAT("Combat"),
+    LOOT_UTILITY("Loot & Utility"),
+    ADVANCED("Advanced")
+}
+
+enum class ComponentType(val displayName: String, val shortDesc: String, val category: ButtonCategory) {
+    JOYSTICK("WASD Joystick", "Maps W/A/S/D or Arrow keys to smooth virtual analog joystick movement.", ButtonCategory.MOVEMENT),
+    TOUCH("Touch", "Simulates screen touching with Tap, Hold, Press, Loop Tap, Down/Up, or Up Trigger.", ButtonCategory.COMBAT),
+    FPS_VIEW("FPS View", "Hides/locks mouse pointer and converts mouse movement into 360-degree camera aim.", ButtonCategory.AIM_CAMERA),
+    FREE_LOOK("Free Look (Eye)", "Simulates the eye-button drag to look around without changing move direction.", ButtonCategory.AIM_CAMERA),
+    AIM_SCOPE("Aim / Scope", "Specialized ADS trigger that can switch FPS sensitivity while aiming down sights.", ButtonCategory.AIM_CAMERA),
+    MOUSE_PICK("Mouse Pick", "Toggles hidden/visible cursor mode to click loot boxes, map markers, or inventory.", ButtonCategory.AIM_CAMERA),
+    MOUSE_SCROLL("Mouse Scroll", "Maps mouse wheel up/down to weapon cycling, zooming, or list scrolling.", ButtonCategory.COMBAT),
+    SWIPE("Swipe", "Performs a directional finger swipe from start to end point with configurable duration.", ButtonCategory.ADVANCED),
+    MACRO("Macro", "Executes a timed sequence of taps, swipes, and delays from a single hotkey.", ButtonCategory.ADVANCED)
 }
 
 enum class TouchBehaviorType(val label: String, val help: String) {
-    PRESS("Press", "Holds the screen touch down for as long as the key is pressed."),
     TAP("Tap", "Sends a quick single tap each time the hotkey is pressed down."),
-    CRAZY_TAP("Crazy Tap", "Rapidly taps the screen at the selected CPS while holding the key."),
+    HOLD("Hold", "Toggles the virtual touch down on first press and up on second press."),
+    PRESS("Press", "Holds the screen touch down for as long as the key is pressed."),
+    LOOP_TAP("Loop Tap", "Continuously taps while held with customizable interval, tap length, and loop duration."),
     DOWN_UP_TAP("Down/Up Tap", "Sends one tap on key down and another tap on key release."),
-    UP_TRIGGER("Up Trigger", "Triggers a tap strictly when the hotkey is released."),
-    HOLD("Hold", "Toggles the virtual touch down on first press and up on second press.")
+    UP_TRIGGER("Up Trigger", "Triggers a tap strictly when the hotkey is released.")
 }
 
 enum class MouseDisplayPosition(val label: String) {
@@ -58,6 +66,26 @@ enum class ActiveEngineState(val label: String) {
     UNAVAILABLE("No Engine Detected")
 }
 
+enum class MouseControlMode(val label: String) {
+    VIEW_HIDDEN("View Mode (Pointer Hidden)"),
+    CURSOR_VISIBLE("Cursor Mode (Pointer Visible)")
+}
+
+data class BattlegroundButtonTemplate(
+    val id: String,
+    val label: String,
+    val category: ButtonCategory,
+    val componentType: ComponentType,
+    val defaultHotkeyCode: Int = 0,
+    val defaultHotkeyLabel: String = "Unset",
+    val defaultTouchType: TouchBehaviorType = TouchBehaviorType.TAP,
+    val defaultColor: NodeColorTag = NodeColorTag.INDIGO,
+    val defaultRadiusDp: Float = 24f,
+    val defaultX: Float = 0.5f,
+    val defaultY: Float = 0.5f,
+    val description: String = ""
+)
+
 data class MacroStep(
     val type: String = "TAP", // TAP, SWIPE, DELAY
     val xRatio: Float = 0.5f,
@@ -79,8 +107,12 @@ data class KeyNode(
     val endXRatio: Float = 0.62f,
     val endYRatio: Float = 0.5f,
     val radiusDp: Float = 26f,
-    val touchType: TouchBehaviorType = TouchBehaviorType.PRESS,
-    val crazyTapCps: Int = 12,
+    val touchType: TouchBehaviorType = TouchBehaviorType.TAP,
+    // Loop Tap customization fields
+    val crazyTapCps: Int = 10,
+    val loopIntervalMs: Int = 80,
+    val loopTapDurationMs: Int = 35,
+    val loopMaxDurationMs: Int = 0, // 0 = loop continuously while key is held
     val resetViewFinger: Boolean = false,
     val resetJoystick: Boolean = false,
     val switchMouseDisplay: Boolean = false,
@@ -162,6 +194,16 @@ data class SystemStatusSnapshot(
     val lastCheckMessage: String = "Tap Recheck to probe Root and Shizuku."
 )
 
+data class InputBridgeDiagnostics(
+    val isCapturing: Boolean = false,
+    val backendName: String = "Idle",
+    val mouseMode: MouseControlMode = MouseControlMode.CURSOR_VISIBLE,
+    val eventsCaptured: Int = 0,
+    val injectionsSent: Int = 0,
+    val lastRawEvent: String = "No input captured yet",
+    val lastError: String? = null
+)
+
 data class AppPreferences(
     val setupCompleted: Boolean = false,
     val enginePreference: EnginePreference = EnginePreference.AUTO,
@@ -170,5 +212,9 @@ data class AppPreferences(
     val hapticsEnabled: Boolean = true,
     val showTouchRipples: Boolean = true,
     val autoStartOverlayOnLaunch: Boolean = true,
-    val highPollingMode: Boolean = true
+    val highPollingMode: Boolean = true,
+    val hideMousePointerInViewMode: Boolean = true,
+    val mouseModeToggleHotkeyCode: Int = -3, // CODE_MOUSE_MIDDLE
+    val mouseModeToggleHotkeyLabel: String = "Mouse-M",
+    val enableEvdevCapture: Boolean = true
 )

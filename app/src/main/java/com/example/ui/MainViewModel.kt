@@ -9,15 +9,16 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.KeyForgeRepository
 import com.example.data.SettingsDataStore
 import com.example.data.model.AppPreferences
-import com.example.data.model.ComponentType
+import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.EnginePreference
 import com.example.data.model.GameEntry
+import com.example.data.model.InputBridgeDiagnostics
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.KeyNode
 import com.example.data.model.KeymapProfile
-import com.example.data.model.NodeColorTag
 import com.example.data.model.PresetTemplate
 import com.example.data.model.SystemStatusSnapshot
+import com.example.engine.GameInputBridge
 import com.example.engine.PrivilegeManager
 import com.example.service.KeymapOverlayService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +36,8 @@ data class EditorUiState(
     val profileName: String = "Default",
     val nodes: List<KeyNode> = emptyList(),
     val selectedNodeIndex: Int? = null,
+    val isConfigPanelOpen: Boolean = false,
+    val pendingCaptureNodeIndex: Int? = null,
     val overlayOpacity: Float = 0.72f,
     val showKeyLabels: Boolean = true,
     val isAddComponentDialogOpen: Boolean = false,
@@ -46,13 +49,15 @@ data class EditorUiState(
 class MainViewModel(
     private val repository: KeyForgeRepository,
     private val settingsStore: SettingsDataStore,
-    val privilegeManager: PrivilegeManager
+    val privilegeManager: PrivilegeManager,
+    private val inputBridge: GameInputBridge
 ) : ViewModel() {
 
     val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
 
     val systemStatus: StateFlow<SystemStatusSnapshot> = privilegeManager.status
+    val bridgeDiagnostics: StateFlow<InputBridgeDiagnostics> = inputBridge.diagnostics
 
     val games: StateFlow<List<GameEntry>> = repository.gamesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -102,7 +107,7 @@ class MainViewModel(
             _isProbingEngine.value = false
             if (probeRoot) {
                 _statusBannerMessage.value = if (snapshot.rootGranted) {
-                    "Root access granted."
+                    "Root access granted. Live input injection ready."
                 } else {
                     "Root access not granted. Try Shizuku or Layout Mode."
                 }
@@ -219,6 +224,8 @@ class MainViewModel(
                     profileName = profile.name,
                     nodes = profile.nodes,
                     selectedNodeIndex = null,
+                    isConfigPanelOpen = false,
+                    pendingCaptureNodeIndex = null,
                     overlayOpacity = profile.overlayOpacity,
                     showKeyLabels = profile.showKeyLabels,
                     isAddComponentDialogOpen = false,
@@ -242,6 +249,8 @@ class MainViewModel(
                 profileName = profile.name,
                 nodes = profile.nodes,
                 selectedNodeIndex = null,
+                isConfigPanelOpen = false,
+                pendingCaptureNodeIndex = null,
                 overlayOpacity = profile.overlayOpacity,
                 showKeyLabels = profile.showKeyLabels,
                 isAddComponentDialogOpen = false,
@@ -253,7 +262,21 @@ class MainViewModel(
     }
 
     fun selectNode(index: Int?) {
-        _editorState.value = _editorState.value.copy(selectedNodeIndex = index)
+        _editorState.value = _editorState.value.copy(
+            selectedNodeIndex = index,
+            isConfigPanelOpen = if (index == null) false else _editorState.value.isConfigPanelOpen
+        )
+    }
+
+    fun openNodeSettings(index: Int) {
+        _editorState.value = _editorState.value.copy(
+            selectedNodeIndex = index,
+            isConfigPanelOpen = true
+        )
+    }
+
+    fun closeNodeSettings() {
+        _editorState.value = _editorState.value.copy(isConfigPanelOpen = false)
     }
 
     fun toggleAddComponentDialog(open: Boolean) {
@@ -264,6 +287,7 @@ class MainViewModel(
         _editorState.value = _editorState.value.copy(
             isTestMode = !_editorState.value.isTestMode,
             selectedNodeIndex = null,
+            isConfigPanelOpen = false,
             lastTriggeredLabel = null
         )
     }
@@ -272,52 +296,49 @@ class MainViewModel(
         _editorState.value = _editorState.value.copy(lastTriggeredLabel = label)
     }
 
-    fun addComponent(type: ComponentType) {
+    /**
+     * Adds a battleground button from the categorized picker and immediately triggers
+     * live Keyboard/Mouse capture for the newly added button!
+     */
+    fun addBattlegroundTemplate(tmpl: BattlegroundButtonTemplate) {
         val state = _editorState.value
-        val count = state.nodes.size + 1
-        val color = when (type) {
-            ComponentType.JOYSTICK, ComponentType.FPS_VIEW, ComponentType.FREE_LOOK -> NodeColorTag.CYAN
-            ComponentType.MACRO -> NodeColorTag.MAGENTA
-            ComponentType.SWIPE, ComponentType.MOUSE_SCROLL -> NodeColorTag.AMBER
-            ComponentType.AIM_SCOPE, ComponentType.MOUSE_PICK -> NodeColorTag.EMERALD
-            ComponentType.TOUCH -> NodeColorTag.INDIGO
-        }
-        val radius = when (type) {
-            ComponentType.JOYSTICK -> 42f
-            ComponentType.FPS_VIEW -> 30f
-            else -> 24f
-        }
-        val defaultLabel = when (type) {
-            ComponentType.JOYSTICK -> "WASD"
-            ComponentType.FPS_VIEW -> "View"
-            ComponentType.FREE_LOOK -> "Eye"
-            ComponentType.MOUSE_SCROLL -> "Scroll"
-            ComponentType.MOUSE_PICK -> "Pick"
-            ComponentType.MACRO -> "Macro"
-            ComponentType.SWIPE -> "Swipe"
-            ComponentType.AIM_SCOPE -> "Scope"
-            ComponentType.TOUCH -> "K$count"
-        }
-        val offset = ((count % 5) - 2) * 0.04f
         val newNode = KeyNode(
             profileId = state.profileId,
-            componentType = type,
-            label = defaultLabel,
-            hotkeyLabel = if (type == ComponentType.JOYSTICK) "WASD" else if (type == ComponentType.FPS_VIEW) "Mouse-M" else "K$count",
-            xRatio = (0.5f + offset).coerceIn(0.15f, 0.85f),
-            yRatio = (0.5f + offset).coerceIn(0.18f, 0.82f),
-            endXRatio = (0.64f + offset).coerceIn(0.25f, 0.92f),
-            endYRatio = (0.45f + offset).coerceIn(0.15f, 0.85f),
-            radiusDp = radius,
-            colorTag = color
+            componentType = tmpl.componentType,
+            label = tmpl.label,
+            hotkeyCode = tmpl.defaultHotkeyCode,
+            hotkeyLabel = tmpl.defaultHotkeyLabel,
+            xRatio = tmpl.defaultX,
+            yRatio = tmpl.defaultY,
+            endXRatio = (tmpl.defaultX + 0.14f).coerceAtMost(0.94f),
+            endYRatio = tmpl.defaultY,
+            radiusDp = tmpl.defaultRadiusDp,
+            touchType = tmpl.defaultTouchType,
+            colorTag = tmpl.defaultColor,
+            switchMouseDisplay = tmpl.componentType == com.example.data.model.ComponentType.FPS_VIEW ||
+                tmpl.componentType == com.example.data.model.ComponentType.MOUSE_PICK ||
+                tmpl.label == "Backpack" || tmpl.label == "Map"
         )
         val updated = state.nodes + newNode
+        val newIndex = updated.lastIndex
         _editorState.value = state.copy(
             nodes = updated,
-            selectedNodeIndex = updated.lastIndex,
+            selectedNodeIndex = newIndex,
+            isConfigPanelOpen = false,
+            pendingCaptureNodeIndex = if (tmpl.componentType == com.example.data.model.ComponentType.JOYSTICK) null else newIndex,
             isAddComponentDialogOpen = false,
             hasUnsavedChanges = true
         )
+    }
+
+    fun bindCapturedHotkey(index: Int, code: Int, label: String) {
+        updateNode(index) { it.copy(hotkeyCode = code, hotkeyLabel = label) }
+        _editorState.value = _editorState.value.copy(pendingCaptureNodeIndex = null)
+        _statusBannerMessage.value = "Bound \"$label\" to control."
+    }
+
+    fun dismissAutoCapture() {
+        _editorState.value = _editorState.value.copy(pendingCaptureNodeIndex = null)
     }
 
     fun moveNode(index: Int, xRatio: Float, yRatio: Float) {
@@ -351,6 +372,7 @@ class MainViewModel(
         _editorState.value = state.copy(
             nodes = updated,
             selectedNodeIndex = null,
+            isConfigPanelOpen = false,
             hasUnsavedChanges = true
         )
     }
@@ -408,6 +430,7 @@ class MainViewModel(
                                 nodes = imported.nodes,
                                 overlayOpacity = imported.overlayOpacity,
                                 selectedNodeIndex = null,
+                                isConfigPanelOpen = false,
                                 hasUnsavedChanges = true
                             )
                         }
@@ -483,16 +506,32 @@ class MainViewModel(
         viewModelScope.launch { settingsStore.setHighPollingMode(enabled) }
     }
 
+    fun setHideMousePointerInViewMode(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setHideMousePointerInViewMode(enabled) }
+    }
+
+    fun setMouseModeToggleHotkey(code: Int, label: String) {
+        viewModelScope.launch {
+            settingsStore.setMouseModeToggleHotkey(code, label)
+            _statusBannerMessage.value = "Mouse Mode Changer hotkey set to \"$label\"."
+        }
+    }
+
+    fun setEnableEvdevCapture(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setEnableEvdevCapture(enabled) }
+    }
+
     fun getAppIcon(packageName: String) = repository.appsRepository.getAppIcon(packageName)
 
     class Factory(
         private val repository: KeyForgeRepository,
         private val settingsStore: SettingsDataStore,
-        private val privilegeManager: PrivilegeManager
+        private val privilegeManager: PrivilegeManager,
+        private val inputBridge: GameInputBridge
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(repository, settingsStore, privilegeManager) as T
+            return MainViewModel(repository, settingsStore, privilegeManager, inputBridge) as T
         }
     }
 }

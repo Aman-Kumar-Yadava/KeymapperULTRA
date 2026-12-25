@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -30,6 +29,7 @@ import androidx.compose.material.icons.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,6 +62,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isBackPressed
+import androidx.compose.ui.input.pointer.isForwardPressed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -82,7 +89,6 @@ import com.example.ui.theme.KfMidnight
 import com.example.ui.theme.KfPanelElevated
 import com.example.ui.theme.KfPanelSurface
 import com.example.ui.theme.KfTextPrimary
-import com.example.ui.theme.KfTextSecondary
 import kotlin.math.roundToInt
 
 @Composable
@@ -93,7 +99,7 @@ fun NodeConfigPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var captureTarget by remember { mutableStateOf<String?>(null) } // "primary", "switchMouse", "resetView", "switchSens"
+    var captureTarget by remember { mutableStateOf<String?>(null) }
     var helpMessage by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Column(
@@ -101,7 +107,6 @@ fun NodeConfigPanel(
             .background(KfConfigBlue.copy(alpha = 0.96f))
             .testTag("node_config_panel")
     ) {
-        // Header mirroring Screenshots 2 & 4
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -110,14 +115,14 @@ fun NodeConfigPanel(
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {
             Text(
-                text = "Configuration",
+                text = "Configuration • ${node.label}",
                 style = MaterialTheme.typography.headlineSmall,
                 color = KfTextPrimary,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
             )
         }
 
-        // Scrollable config controls
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -125,7 +130,6 @@ fun NodeConfigPanel(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Introduction
             Text(
                 text = "Introduction",
                 style = MaterialTheme.typography.titleMedium,
@@ -140,7 +144,6 @@ fun NodeConfigPanel(
 
             ConfigDashedDivider()
 
-            // Component-specific controls
             if (node.componentType == ComponentType.FPS_VIEW) {
                 FpsViewConfigSection(
                     node = node,
@@ -149,7 +152,7 @@ fun NodeConfigPanel(
                     onShowHelp = { t, m -> helpMessage = t to m }
                 )
             } else {
-                // Primary Hotkey Row (Screenshot 2: "Hotkey: 4  [Modify]")
+                // Primary Hotkey Row
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -168,20 +171,17 @@ fun NodeConfigPanel(
                             color = KfCyanAccent
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WhiteActionButton(
-                            text = "Modify",
-                            onClick = { captureTarget = "primary" },
-                            testTag = "config_modify_hotkey_button"
-                        )
-                    }
+                    WhiteActionButton(
+                        text = "Modify",
+                        onClick = { captureTarget = "primary" },
+                        testTag = "config_modify_hotkey_button"
+                    )
                 }
 
-                // Custom Label input
                 OutlinedTextField(
                     value = node.label,
-                    onValueChange = { txt -> onUpdate { it.copy(label = txt.take(10)) } },
-                    label = { Text("Badge Label", color = KfTextPrimary.copy(alpha = 0.8f)) },
+                    onValueChange = { txt -> onUpdate { it.copy(label = txt.take(12)) } },
+                    label = { Text("Button Label", color = KfTextPrimary.copy(alpha = 0.8f)) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = KfCyanAccent,
@@ -195,29 +195,29 @@ fun NodeConfigPanel(
                 if (node.componentType == ComponentType.TOUCH ||
                     node.componentType == ComponentType.AIM_SCOPE ||
                     node.componentType == ComponentType.FREE_LOOK ||
-                    node.componentType == ComponentType.MOUSE_PICK
+                    node.componentType == ComponentType.MOUSE_PICK ||
+                    node.componentType == ComponentType.MOUSE_SCROLL
                 ) {
                     ConfigDashedDivider()
 
-                    // Types 6-way segmented strip (Screenshot 2 exact options!)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Types",
+                            text = "Input Type",
                             style = MaterialTheme.typography.titleMedium,
                             color = KfTextPrimary
                         )
                         IconButton(
                             onClick = {
-                                helpMessage = "Touch Types" to node.touchType.help
+                                helpMessage = "Input Type" to node.touchType.help
                             }
                         ) {
                             Icon(
                                 Icons.Rounded.HelpOutline,
-                                contentDescription = "Touch type help",
+                                contentDescription = "Input type help",
                                 tint = KfTextPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -258,15 +258,105 @@ fun NodeConfigPanel(
                         }
                     }
 
-                    if (node.touchType == TouchBehaviorType.CRAZY_TAP) {
-                        StepperSliderRow(
-                            label = "Crazy Tap Speed (CPS)",
-                            value = node.crazyTapCps.toFloat(),
-                            range = 2f..30f,
-                            displayText = "${node.crazyTapCps} CPS",
-                            step = 1f,
-                            onChange = { v -> onUpdate { it.copy(crazyTapCps = v.roundToInt()) } }
-                        )
+                    // Detailed Loop Tap Customization Panel
+                    if (node.touchType == TouchBehaviorType.LOOP_TAP) {
+                        Surface(
+                            color = KfMidnight.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, KfCyanAccent.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Loop Tap Timing",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = KfCyanAccent
+                                )
+                                StepperSliderRow(
+                                    label = "Interval Between Taps (ms)",
+                                    value = node.loopIntervalMs.toFloat(),
+                                    range = 20f..1000f,
+                                    displayText = "${node.loopIntervalMs} ms",
+                                    step = 10f,
+                                    onChange = { v ->
+                                        val interval = v.roundToInt()
+                                        val cps = (1000 / interval.coerceAtLeast(33)).coerceIn(1, 30)
+                                        onUpdate { it.copy(loopIntervalMs = interval, crazyTapCps = cps) }
+                                    }
+                                )
+                                StepperSliderRow(
+                                    label = "Each Tap Hold Length (ms)",
+                                    value = node.loopTapDurationMs.toFloat(),
+                                    range = 10f..250f,
+                                    displayText = "${node.loopTapDurationMs} ms",
+                                    step = 5f,
+                                    onChange = { v -> onUpdate { it.copy(loopTapDurationMs = v.roundToInt()) } }
+                                )
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Loop Duration",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = KfTextPrimary
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        val isInfinite = node.loopMaxDurationMs == 0
+                                        Surface(
+                                            onClick = { onUpdate { it.copy(loopMaxDurationMs = 0) } },
+                                            color = if (isInfinite) KfTextPrimary else Color.White.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                Text(
+                                                    "While Held",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isInfinite) KfConfigBlue else KfTextPrimary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                if (node.loopMaxDurationMs == 0) {
+                                                    onUpdate { it.copy(loopMaxDurationMs = 1000) }
+                                                }
+                                            },
+                                            color = if (!isInfinite) KfTextPrimary else Color.White.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                                Text(
+                                                    "Fixed ms",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (!isInfinite) KfConfigBlue else KfTextPrimary,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (node.loopMaxDurationMs > 0) {
+                                    StepperSliderRow(
+                                        label = "Total Loop Duration (ms)",
+                                        value = node.loopMaxDurationMs.toFloat(),
+                                        range = 200f..5000f,
+                                        displayText = "${node.loopMaxDurationMs} ms",
+                                        step = 100f,
+                                        onChange = { v -> onUpdate { it.copy(loopMaxDurationMs = v.roundToInt()) } }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     ConfigDashedDivider()
@@ -295,7 +385,7 @@ fun NodeConfigPanel(
                         onCheckedChange = { c -> onUpdate { it.copy(switchMouseDisplay = c) } },
                         onHelp = {
                             helpMessage = "Switch Mouse Display State" to
-                                "Automatically unlocks/shows the mouse cursor when opening bags, maps, or loot crates."
+                                "Automatically hides/shows the mouse pointer when opening bags, maps, or loot crates."
                         }
                     )
                 }
@@ -358,7 +448,6 @@ fun NodeConfigPanel(
 
             ConfigDashedDivider()
 
-            // Node Visual Size & Color Tag
             StepperSliderRow(
                 label = "Control Radius (dp)",
                 value = node.radiusDp,
@@ -379,7 +468,7 @@ fun NodeConfigPanel(
                     val selected = node.colorTag == tag
                     Box(
                         modifier = Modifier
-                            .minimumInteractiveForColorDot()
+                            .padding(4.dp)
                             .size(if (selected) 30.dp else 24.dp)
                             .clip(CircleShape)
                             .background(c)
@@ -395,7 +484,6 @@ fun NodeConfigPanel(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Delete control
             Surface(
                 onClick = onDelete,
                 color = KfCoralError.copy(alpha = 0.22f),
@@ -415,11 +503,9 @@ fun NodeConfigPanel(
                     Text("Delete Component", style = MaterialTheme.typography.labelLarge, color = KfTextPrimary)
                 }
             }
-
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        // Bottom Close bar matching Screenshots 2 & 4
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -435,14 +521,13 @@ fun NodeConfigPanel(
         }
     }
 
-    // Hardware Key Capture Dialog
     if (captureTarget != null) {
         HotkeyCaptureDialog(
             title = when (captureTarget) {
-                "switchMouse" -> "Set Mouse/View Lock Hotkey"
+                "switchMouse" -> "Set Mouse/View Mode Hotkey"
                 "resetView" -> "Set Reset View Hotkey"
                 "switchSens" -> "Set Switch Sensitivity Hotkey"
-                else -> "Assign Hotkey"
+                else -> "Assign Hotkey (${node.label})"
             },
             onPicked = { code, label ->
                 when (captureTarget) {
@@ -482,7 +567,6 @@ private fun FpsViewConfigSection(
     onRequestCapture: (String) -> Unit,
     onShowHelp: (String, String) -> Unit
 ) {
-    // Switch Mouse/View Hotkey
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -495,7 +579,6 @@ private fun FpsViewConfigSection(
         WhiteActionButton("Modify", onClick = { onRequestCapture("switchMouse") })
     }
 
-    // Reset View Hotkey
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -511,7 +594,6 @@ private fun FpsViewConfigSection(
         }
     }
 
-    // Mouse Display Position segmented
     Text("Mouse Display Position", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
     Row(
         modifier = Modifier
@@ -546,11 +628,11 @@ private fun FpsViewConfigSection(
     ConfigDashedDivider()
 
     ConfigSwitchRow(
-        label = "Custom View Frame",
-        checked = node.customViewFrame,
-        onCheckedChange = { c -> onUpdate { it.copy(customViewFrame = c) } },
+        label = "Hide Pointer in View Mode",
+        checked = node.switchMouseDisplay,
+        onCheckedChange = { c -> onUpdate { it.copy(switchMouseDisplay = c) } },
         onHelp = {
-            onShowHelp("Custom View Frame", "Restricts simulated camera drag touches inside a custom safe region.")
+            onShowHelp("Hide Pointer", "Hides the mouse pointer while aiming so mouse deltas register cleanly.")
         }
     )
     ConfigSwitchRow(
@@ -581,7 +663,6 @@ private fun FpsViewConfigSection(
 
     ConfigDashedDivider()
 
-    // Horizontal & Vertical Sensitivity with Link toggle (Screenshot 4!)
     StepperSliderRow(
         label = "Horizontal Sensitivity",
         value = node.sensitivityX.toFloat(),
@@ -597,13 +678,8 @@ private fun FpsViewConfigSection(
         }
     )
 
-    Row(
-        horizontalArrangement = Arrangement.Center,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        IconButton(
-            onClick = { onUpdate { it.copy(linkSensitivity = !it.linkSensitivity) } }
-        ) {
+    Row(horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+        IconButton(onClick = { onUpdate { it.copy(linkSensitivity = !it.linkSensitivity) } }) {
             Icon(
                 imageVector = if (node.linkSensitivity) Icons.Rounded.Link else Icons.Rounded.LinkOff,
                 contentDescription = "Link horizontal and vertical sensitivity",
@@ -629,7 +705,6 @@ private fun FpsViewConfigSection(
 
     ConfigDashedDivider()
 
-    // Switch Sensitivity Hotkey (ADS / Scope boost)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -645,10 +720,7 @@ private fun FpsViewConfigSection(
         }
     }
 
-    Row(
-        horizontalArrangement = Arrangement.End,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
@@ -663,10 +735,7 @@ private fun FpsViewConfigSection(
                     shape = RoundedCornerShape(4.dp),
                     modifier = Modifier.height(48.dp)
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 12.dp)
-                    ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 12.dp)) {
                         Text(
                             text = mode.label,
                             style = MaterialTheme.typography.labelSmall,
@@ -728,10 +797,7 @@ private fun FpsViewConfigSection(
 
 @Composable
 private fun ConfigDashedDivider() {
-    HorizontalDivider(
-        thickness = 1.dp,
-        color = Color.White.copy(alpha = 0.25f)
-    )
+    HorizontalDivider(thickness = 1.dp, color = Color.White.copy(alpha = 0.25f))
 }
 
 @Composable
@@ -741,16 +807,8 @@ private fun ConfigSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     onHelp: () -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = KfTextPrimary,
-            modifier = Modifier.weight(1f)
-        )
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary, modifier = Modifier.weight(1f))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
@@ -762,12 +820,7 @@ private fun ConfigSwitchRow(
             )
         )
         IconButton(onClick = onHelp) {
-            Icon(
-                imageVector = Icons.Rounded.HelpOutline,
-                contentDescription = "$label help",
-                tint = KfTextPrimary.copy(alpha = 0.85f),
-                modifier = Modifier.size(18.dp)
-            )
+            Icon(Icons.Rounded.HelpOutline, contentDescription = "$label help", tint = KfTextPrimary.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -782,20 +835,12 @@ private fun StepperSliderRow(
     onChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
             Text(label, style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
             Text(displayText, style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            IconButton(
-                onClick = { onChange((value - step).coerceIn(range.start, range.endInclusive)) }
-            ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            IconButton(onClick = { onChange((value - step).coerceIn(range.start, range.endInclusive)) }) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -817,9 +862,7 @@ private fun StepperSliderRow(
                 ),
                 modifier = Modifier.weight(1f)
             )
-            IconButton(
-                onClick = { onChange((value + step).coerceIn(range.start, range.endInclusive)) }
-            ) {
+            IconButton(onClick = { onChange((value + step).coerceIn(range.start, range.endInclusive)) }) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -849,23 +892,15 @@ private fun WhiteActionButton(
             .height(48.dp)
             .testTag(testTag)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 14.dp)
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = KfConfigBlue,
-                fontWeight = FontWeight.Bold
-            )
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 14.dp)) {
+            Text(text, style = MaterialTheme.typography.labelLarge, color = KfConfigBlue, fontWeight = FontWeight.Bold)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HotkeyCaptureDialog(
+fun HotkeyCaptureDialog(
     title: String,
     onPicked: (Int, String) -> Unit,
     onDismiss: () -> Unit
@@ -881,6 +916,8 @@ private fun HotkeyCaptureDialog(
         KeyLabelMapper.CODE_MOUSE_MIDDLE to "Mouse-M",
         KeyLabelMapper.CODE_SCROLL_UP to "Scroll-U",
         KeyLabelMapper.CODE_SCROLL_DOWN to "Scroll-D",
+        KeyLabelMapper.CODE_MOUSE_SIDE_1 to "Mouse-4",
+        KeyLabelMapper.CODE_MOUSE_SIDE_2 to "Mouse-5",
         android.view.KeyEvent.KEYCODE_SPACE to "Space",
         android.view.KeyEvent.KEYCODE_Q to "Q",
         android.view.KeyEvent.KEYCODE_E to "E",
@@ -890,12 +927,9 @@ private fun HotkeyCaptureDialog(
         android.view.KeyEvent.KEYCODE_Z to "Z",
         android.view.KeyEvent.KEYCODE_G to "G",
         android.view.KeyEvent.KEYCODE_TAB to "Tab",
+        android.view.KeyEvent.KEYCODE_GRAVE to "~",
         android.view.KeyEvent.KEYCODE_CTRL_LEFT to "L-Ctrl",
-        android.view.KeyEvent.KEYCODE_ALT_LEFT to "L-Alt",
-        android.view.KeyEvent.KEYCODE_1 to "1",
-        android.view.KeyEvent.KEYCODE_2 to "2",
-        android.view.KeyEvent.KEYCODE_3 to "3",
-        android.view.KeyEvent.KEYCODE_4 to "4"
+        android.view.KeyEvent.KEYCODE_ALT_LEFT to "L-Alt"
     )
 
     AlertDialog(
@@ -904,6 +938,8 @@ private fun HotkeyCaptureDialog(
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = KfCyanAccent)
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(Icons.Rounded.Mouse, contentDescription = null, tint = KfCyanAccent)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(title, style = MaterialTheme.typography.titleLarge, color = KfTextPrimary)
             }
@@ -918,24 +954,61 @@ private fun HotkeyCaptureDialog(
                             val code = ev.nativeKeyEvent.keyCode
                             onPicked(code, KeyLabelMapper.labelForKeyCode(code))
                             true
-                        } else {
-                            false
-                        }
+                        } else false
                     },
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    color = KfPanelElevated,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, KfCyanAccent.copy(alpha = 0.65f))
+                // Dedicated live mouse/scroll capture pad
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(74.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(KfPanelElevated)
+                        .border(1.5.dp, KfCyanAccent, RoundedCornerShape(10.dp))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    if (event.type == PointerEventType.Scroll) {
+                                        val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                        if (scrollY < 0f) {
+                                            onPicked(KeyLabelMapper.CODE_SCROLL_UP, "Scroll-U")
+                                            break
+                                        } else if (scrollY > 0f) {
+                                            onPicked(KeyLabelMapper.CODE_SCROLL_DOWN, "Scroll-D")
+                                            break
+                                        }
+                                    } else if (event.type == PointerEventType.Press) {
+                                        val btns = event.buttons
+                                        val picked = when {
+                                            btns.isSecondaryPressed -> KeyLabelMapper.CODE_MOUSE_RIGHT to "Mouse-R"
+                                            btns.isTertiaryPressed -> KeyLabelMapper.CODE_MOUSE_MIDDLE to "Mouse-M"
+                                            btns.isBackPressed -> KeyLabelMapper.CODE_MOUSE_SIDE_1 to "Mouse-4"
+                                            btns.isForwardPressed -> KeyLabelMapper.CODE_MOUSE_SIDE_2 to "Mouse-5"
+                                            btns.isPrimaryPressed -> KeyLabelMapper.CODE_MOUSE_LEFT to "Mouse-L"
+                                            else -> null
+                                        }
+                                        if (picked != null) {
+                                            onPicked(picked.first, picked.second)
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        .testTag("hotkey_capture_live_pad")
                 ) {
                     Text(
-                        text = "Press any physical keyboard key now — or tap a quick binding below.",
+                        text = "Press ANY keyboard key,\nclick Mouse button, or Scroll wheel here",
                         style = MaterialTheme.typography.bodyMedium,
                         color = KfCyanAccent,
-                        modifier = Modifier.padding(12.dp)
+                        fontWeight = FontWeight.Bold
                     )
                 }
+
+                Text("Quick pick:", style = MaterialTheme.typography.labelSmall, color = KfTextPrimary.copy(alpha = 0.75f))
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -964,10 +1037,8 @@ private fun HotkeyCaptureDialog(
                 onClick = onDismiss,
                 colors = ButtonDefaults.buttonColors(containerColor = KfIndigoPrimary)
             ) {
-                Text("Cancel")
+                Text("Skip / Close")
             }
         }
     )
 }
-
-private fun Modifier.minimumInteractiveForColorDot(): Modifier = this.padding(4.dp)

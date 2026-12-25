@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AppPreferences
 import com.example.data.model.EnginePreference
+import com.example.engine.KeyLabelMapper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -26,6 +28,10 @@ class SettingsDataStore(private val context: Context) {
         val TOUCH_RIPPLES = booleanPreferencesKey("show_touch_ripples")
         val AUTO_START_OVERLAY = booleanPreferencesKey("auto_start_overlay")
         val HIGH_POLLING = booleanPreferencesKey("high_polling_mode")
+        val HIDE_POINTER_VIEW_MODE = booleanPreferencesKey("hide_pointer_view_mode")
+        val MOUSE_TOGGLE_CODE = intPreferencesKey("mouse_toggle_key_code")
+        val MOUSE_TOGGLE_LABEL = stringPreferencesKey("mouse_toggle_key_label")
+        val ENABLE_EVDEV_CAPTURE = booleanPreferencesKey("enable_evdev_capture")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -39,7 +45,11 @@ class SettingsDataStore(private val context: Context) {
             hapticsEnabled = prefs[Keys.HAPTICS] ?: true,
             showTouchRipples = prefs[Keys.TOUCH_RIPPLES] ?: true,
             autoStartOverlayOnLaunch = prefs[Keys.AUTO_START_OVERLAY] ?: true,
-            highPollingMode = prefs[Keys.HIGH_POLLING] ?: true
+            highPollingMode = prefs[Keys.HIGH_POLLING] ?: true,
+            hideMousePointerInViewMode = prefs[Keys.HIDE_POINTER_VIEW_MODE] ?: true,
+            mouseModeToggleHotkeyCode = prefs[Keys.MOUSE_TOGGLE_CODE] ?: KeyLabelMapper.CODE_MOUSE_MIDDLE,
+            mouseModeToggleHotkeyLabel = prefs[Keys.MOUSE_TOGGLE_LABEL] ?: "Mouse-M",
+            enableEvdevCapture = prefs[Keys.ENABLE_EVDEV_CAPTURE] ?: true
         )
     }
 
@@ -73,5 +83,20 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setHighPollingMode(enabled: Boolean) {
         context.dataStore.edit { it[Keys.HIGH_POLLING] = enabled }
+    }
+
+    suspend fun setHideMousePointerInViewMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.HIDE_POINTER_VIEW_MODE] = enabled }
+    }
+
+    suspend fun setMouseModeToggleHotkey(code: Int, label: String) {
+        context.dataStore.edit {
+            it[Keys.MOUSE_TOGGLE_CODE] = code
+            it[Keys.MOUSE_TOGGLE_LABEL] = label
+        }
+    }
+
+    suspend fun setEnableEvdevCapture(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ENABLE_EVDEV_CAPTURE] = enabled }
     }
 }

@@ -99,7 +99,8 @@ class MainActivity : ComponentActivity() {
                     factory = MainViewModel.Factory(
                         repository = container.repository,
                         settingsStore = container.settingsStore,
-                        privilegeManager = container.privilegeManager
+                        privilegeManager = container.privilegeManager,
+                        inputBridge = container.inputBridge
                     )
                 )
                 KeyForgeRoot(vm = vm)
@@ -116,6 +117,7 @@ private fun KeyForgeRoot(vm: MainViewModel) {
 
     val preferences by vm.preferences.collectAsStateWithLifecycle()
     val status by vm.systemStatus.collectAsStateWithLifecycle()
+    val diagnostics by vm.bridgeDiagnostics.collectAsStateWithLifecycle()
     val games by vm.games.collectAsStateWithLifecycle()
     val profiles by vm.allProfiles.collectAsStateWithLifecycle()
     val installedApps by vm.installedApps.collectAsStateWithLifecycle()
@@ -293,12 +295,16 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                         KeymapEditorScreen(
                             state = editorState,
                             onSelectNode = vm::selectNode,
+                            onOpenNodeSettings = vm::openNodeSettings,
+                            onCloseNodeSettings = vm::closeNodeSettings,
                             onMoveNode = vm::moveNode,
                             onUpdateNode = vm::updateNode,
                             onDeleteNode = vm::deleteNode,
                             onOpenAddDialog = { vm.toggleAddComponentDialog(true) },
                             onCloseAddDialog = { vm.toggleAddComponentDialog(false) },
-                            onAddComponent = vm::addComponent,
+                            onAddTemplate = vm::addBattlegroundTemplate,
+                            onBindCapturedHotkey = vm::bindCapturedHotkey,
+                            onDismissAutoCapture = vm::dismissAutoCapture,
                             onToggleTestMode = vm::toggleEditorTestMode,
                             onKeyTestTriggered = vm::onEditorKeyTestTriggered,
                             onSave = { vm.saveEditorChanges() },
@@ -339,6 +345,7 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                         SettingsScreen(
                             preferences = preferences,
                             status = status,
+                            diagnostics = diagnostics,
                             onOpenSetupWizard = { navController.navigate(Routes.SETUP) },
                             onRefreshStatus = { vm.refreshSystemStatus(probeRoot = false) },
                             onSetEnginePreference = vm::setEnginePreference,
@@ -347,7 +354,10 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                             onSetAutoStartOverlay = vm::setAutoStartOverlay,
                             onSetHaptics = vm::setHaptics,
                             onSetShowRipples = vm::setShowRipples,
-                            onSetHighPolling = vm::setHighPolling
+                            onSetHighPolling = vm::setHighPolling,
+                            onSetHidePointerInViewMode = vm::setHideMousePointerInViewMode,
+                            onSetMouseModeToggleHotkey = vm::setMouseModeToggleHotkey,
+                            onSetEnableEvdevCapture = vm::setEnableEvdevCapture
                         )
                     }
                 }

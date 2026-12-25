@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -35,6 +36,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -42,8 +47,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppPreferences
 import com.example.data.model.EnginePreference
+import com.example.data.model.InputBridgeDiagnostics
 import com.example.data.model.SystemStatusSnapshot
 import com.example.ui.components.EngineStatusPill
+import com.example.ui.screens.editor.HotkeyCaptureDialog
+import com.example.ui.theme.KfAmberWarning
 import com.example.ui.theme.KfCyanAccent
 import com.example.ui.theme.KfEmeraldConnected
 import com.example.ui.theme.KfIndigoPrimary
@@ -60,6 +68,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     preferences: AppPreferences,
     status: SystemStatusSnapshot,
+    diagnostics: InputBridgeDiagnostics,
     onOpenSetupWizard: () -> Unit,
     onRefreshStatus: () -> Unit,
     onSetEnginePreference: (EnginePreference) -> Unit,
@@ -69,8 +78,13 @@ fun SettingsScreen(
     onSetHaptics: (Boolean) -> Unit,
     onSetShowRipples: (Boolean) -> Unit,
     onSetHighPolling: (Boolean) -> Unit,
+    onSetHidePointerInViewMode: (Boolean) -> Unit,
+    onSetMouseModeToggleHotkey: (Int, String) -> Unit,
+    onSetEnableEvdevCapture: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var capturingModeHotkey by remember { mutableStateOf(false) }
+
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -84,19 +98,15 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.displaySmall,
-                    color = KfTextPrimary
-                )
+                Text(text = "Settings", style = MaterialTheme.typography.displaySmall, color = KfTextPrimary)
                 EngineStatusPill(status = status, onClick = onOpenSetupWizard)
             }
         }
 
-        // Engine Diagnostics Card
+        // Mouse Pointer Hide & Mode Changer Card (requested!)
         item {
             Text(
-                text = "ENGINE & PERMISSIONS",
+                text = "MOUSE POINTER & MODE CHANGER",
                 style = MaterialTheme.typography.labelLarge,
                 color = KfCyanAccent
             )
@@ -104,13 +114,100 @@ fun SettingsScreen(
             Surface(
                 color = KfPanelSurface,
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, KfOutlineSubtle),
+                border = BorderStroke(1.dp, KfCyanAccent.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    SettingsToggleRow(
+                        title = "Hide Mouse Pointer in View Mode",
+                        subtitle = "Hides cursor and captures raw mouse deltas for 360° aiming",
+                        checked = preferences.hideMousePointerInViewMode,
+                        onCheckedChange = onSetHidePointerInViewMode
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = KfCyanAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Mode Changer Hotkey", style = MaterialTheme.typography.titleMedium, color = KfTextPrimary)
+                            }
+                            Text(
+                                text = "Toggles View (Hidden) ↔ Cursor (Visible) in-game",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = KfTextSecondary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = { capturingModeHotkey = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = KfIndigoPrimary),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("settings_mode_hotkey_button")
+                        ) {
+                            Text(preferences.mouseModeToggleHotkeyLabel, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    SettingsToggleRow(
+                        title = "Live Input Bridge (getevent)",
+                        subtitle = "Reads physical keyboard & mouse events over Root/Shizuku when game runs",
+                        checked = preferences.enableEvdevCapture,
+                        onCheckedChange = onSetEnableEvdevCapture
+                    )
+
+                    // Live bridge diagnostics strip
+                    Surface(
+                        color = KfMidnight.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (diagnostics.isCapturing) KfEmeraldConnected.copy(alpha = 0.6f)
+                            else KfAmberWarning.copy(alpha = 0.5f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text(
+                                text = "Bridge: ${diagnostics.backendName} • Mode: ${diagnostics.mouseMode.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (diagnostics.isCapturing) KfEmeraldConnected else KfAmberWarning
+                            )
+                            Text(
+                                text = "Events In: ${diagnostics.eventsCaptured} • Touches Out: ${diagnostics.injectionsSent}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KfTextPrimary
+                            )
+                            Text(
+                                text = diagnostics.lastError ?: diagnostics.lastRawEvent,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = KfTextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Engine Diagnostics Card
+        item {
+            Text(text = "ENGINE & PERMISSIONS", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                color = KfPanelSurface,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, KfOutlineSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatusLine(Icons.Rounded.Terminal, "Root (su)", if (status.rootGranted) "Granted (uid=0)" else if (status.rootAvailable) "Binary detected" else "Unavailable", status.rootGranted)
                     StatusLine(Icons.Rounded.Bolt, "Shizuku", if (status.shizukuRunning && status.shizukuPermissionGranted) "Authorized" else if (status.shizukuRunning) "Permission Needed" else if (status.shizukuInstalled) "Stopped" else "Not Installed", status.shizukuRunning && status.shizukuPermissionGranted)
                     StatusLine(Icons.Rounded.Layers, "Display Over Apps", if (status.overlayPermissionGranted) "Allowed" else "Required", status.overlayPermissionGranted)
@@ -140,10 +237,7 @@ fun SettingsScreen(
                                 .height(48.dp)
                                 .testTag("settings_refresh_button")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 14.dp)
-                            ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp)) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = KfCyanAccent, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -154,16 +248,9 @@ fun SettingsScreen(
 
         // Preferred Backend Selector
         item {
-            Text(
-                text = "PREFERRED INPUT BACKEND",
-                style = MaterialTheme.typography.labelLarge,
-                color = KfCyanAccent
-            )
+            Text(text = "PREFERRED INPUT BACKEND", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
             Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 EnginePreference.entries.forEach { pref ->
                     val selected = preferences.enginePreference == pref
                     Surface(
@@ -177,13 +264,7 @@ fun SettingsScreen(
                             .testTag("engine_pref_${pref.name}")
                     ) {
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-                            Text(
-                                text = pref.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = KfTextPrimary,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
+                            Text(pref.label, style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                 }
@@ -192,11 +273,7 @@ fun SettingsScreen(
 
         // Overlay Appearance & Behavior
         item {
-            Text(
-                text = "OVERLAY & INPUT",
-                style = MaterialTheme.typography.labelLarge,
-                color = KfCyanAccent
-            )
+            Text(text = "OVERLAY & INPUT", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
             Spacer(modifier = Modifier.height(6.dp))
             Surface(
                 color = KfPanelSurface,
@@ -204,15 +281,9 @@ fun SettingsScreen(
                 border = BorderStroke(1.dp, KfOutlineSubtle),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text("Default Overlay Opacity", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
                             Text("${(preferences.defaultOverlayOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
                         }
@@ -220,18 +291,11 @@ fun SettingsScreen(
                             value = preferences.defaultOverlayOpacity,
                             onValueChange = onSetDefaultOpacity,
                             valueRange = 0.2f..1.0f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = KfTextPrimary,
-                                activeTrackColor = KfCyanAccent
-                            )
+                            colors = SliderDefaults.colors(thumbColor = KfTextPrimary, activeTrackColor = KfCyanAccent)
                         )
                     }
-
                     Column {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                             Text("Floating Bubble Size", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
                             Text("${preferences.bubbleSizeDp.roundToInt()} dp", style = MaterialTheme.typography.labelLarge, color = KfCyanAccent)
                         }
@@ -239,41 +303,28 @@ fun SettingsScreen(
                             value = preferences.bubbleSizeDp,
                             onValueChange = onSetBubbleSize,
                             valueRange = 48f..68f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = KfTextPrimary,
-                                activeTrackColor = KfCyanAccent
-                            )
+                            colors = SliderDefaults.colors(thumbColor = KfTextPrimary, activeTrackColor = KfCyanAccent)
                         )
                     }
-
-                    SettingsToggleRow(
-                        title = "Auto-Start Overlay on Launch",
-                        subtitle = "Show floating edit bubble immediately when launching a game",
-                        checked = preferences.autoStartOverlayOnLaunch,
-                        onCheckedChange = onSetAutoStartOverlay
-                    )
-                    SettingsToggleRow(
-                        title = "High Polling Mode",
-                        subtitle = "Low-latency mouse look delta updates",
-                        checked = preferences.highPollingMode,
-                        onCheckedChange = onSetHighPolling
-                    )
-                    SettingsToggleRow(
-                        title = "Show Touch Ripples",
-                        subtitle = "Highlight triggered nodes inside Test Mode",
-                        checked = preferences.showTouchRipples,
-                        onCheckedChange = onSetShowRipples
-                    )
-                    SettingsToggleRow(
-                        title = "Haptic Feedback",
-                        subtitle = "Subtle vibration when snapping overlay nodes",
-                        checked = preferences.hapticsEnabled,
-                        onCheckedChange = onSetHaptics
-                    )
+                    SettingsToggleRow("Auto-Start Overlay on Launch", "Show floating edit bubble immediately when launching a game", preferences.autoStartOverlayOnLaunch, onSetAutoStartOverlay)
+                    SettingsToggleRow("High Polling Mode", "Low-latency mouse look delta updates", preferences.highPollingMode, onSetHighPolling)
+                    SettingsToggleRow("Show Touch Ripples", "Highlight triggered nodes inside Test Mode", preferences.showTouchRipples, onSetShowRipples)
+                    SettingsToggleRow("Haptic Feedback", "Subtle vibration when snapping overlay nodes", preferences.hapticsEnabled, onSetHaptics)
                 }
             }
         }
         item { Spacer(modifier = Modifier.height(24.dp)) }
+    }
+
+    if (capturingModeHotkey) {
+        HotkeyCaptureDialog(
+            title = "Set Mouse Mode Changer Hotkey",
+            onPicked = { code, label ->
+                onSetMouseModeToggleHotkey(code, label)
+                capturingModeHotkey = false
+            },
+            onDismiss = { capturingModeHotkey = false }
+        )
     }
 }
 
@@ -284,24 +335,11 @@ private fun StatusLine(
     value: String,
     isOk: Boolean
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (isOk) KfEmeraldConnected else KfTextMuted,
-            modifier = Modifier.size(18.dp)
-        )
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Icon(icon, contentDescription = label, tint = if (isOk) KfEmeraldConnected else KfTextMuted, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(10.dp))
         Text(label, style = MaterialTheme.typography.bodyMedium, color = KfTextSecondary, modifier = Modifier.weight(1f))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (isOk) KfEmeraldConnected else KfTextPrimary,
-            fontWeight = FontWeight.Bold
-        )
+        Text(value, style = MaterialTheme.typography.labelMedium, color = if (isOk) KfEmeraldConnected else KfTextPrimary, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -312,10 +350,7 @@ private fun SettingsToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = KfTextPrimary)
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = KfTextSecondary)
@@ -324,10 +359,7 @@ private fun SettingsToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = KfTextPrimary,
-                checkedTrackColor = KfCyanAccent
-            )
+            colors = SwitchDefaults.colors(checkedThumbColor = KfTextPrimary, checkedTrackColor = KfCyanAccent)
         )
     }
 }

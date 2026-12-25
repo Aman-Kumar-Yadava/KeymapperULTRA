@@ -16,59 +16,93 @@ class InputDispatcher(
     private val privilegeManager: PrivilegeManager
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeRapidJobs = ConcurrentHashMap<Long, Job>()
+    private val activeLoopJobs = ConcurrentHashMap<Long, Job>()
 
     val canInjectLive: Boolean
-        get() = privilegeManager.status.value.activeEngine == ActiveEngineState.ROOT_READY
+        get() {
+            val engine = privilegeManager.status.value.activeEngine
+            return engine == ActiveEngineState.ROOT_READY || engine == ActiveEngineState.SHIZUKU_READY
+        }
 
     fun dispatchTap(xPx: Int, yPx: Int): Boolean {
-        return privilegeManager.executeRootCommand("input tap $xPx $yPx")
+        return privilegeManager.executePrivilegedCommand("input tap $xPx $yPx")
     }
 
     fun dispatchSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
-        val dur = durationMs.coerceIn(10, 2000)
-        return privilegeManager.executeRootCommand("input swipe $x1 $y1 $x2 $y2 $dur")
+        val dur = durationMs.coerceIn(12, 2000)
+        return privilegeManager.executePrivilegedCommand("input swipe $x1 $y1 $x2 $y2 $dur")
     }
 
-    fun startCrazyTap(nodeId: Long, xPx: Int, yPx: Int, cps: Int) {
-        stopCrazyTap(nodeId)
-        val intervalMs = (1000L / cps.coerceIn(2, 30)).coerceAtLeast(30L)
-        activeRapidJobs[nodeId] = scope.launch {
+    /**
+     * Loop Tap: continuously taps while held using configurable tap press length,
+     * interval between taps, and optional max loop duration (0 = infinite while held).
+     */
+    fun startLoopTap(
+        nodeKey: Long,
+        xPx: Int,
+        yPx: Int,
+        intervalMs: Int,
+        tapDurationMs: Int,
+        maxDurationMs: Int,
+        onInjection: () -> Unit = {}
+    ) {
+        stopLoopTap(nodeKey)
+        val safeInterval = intervalMs.coerceIn(20, 2000).toLong()
+        val safeTapLen = tapDurationMs.coerceIn(10, 500)
+        val startTime = System.currentTimeMillis()
+        activeLoopJobs[nodeKey] = scope.launch {
             while (isActive) {
-                dispatchTap(xPx, yPx)
-                delay(intervalMs)
+                if (maxDurationMs > 0 && System.currentTimeMillis() - startTime >= maxDurationMs) {
+                    break
+                }
+                val ok = if (safeTapLen > 25) {
+                    dispatchSwipe(xPx, yPx, xPx, yPx, safeTapLen)
+                } else {
+                    dispatchTap(xPx, yPx)
+                }
+                if (ok) onInjection()
+                delay(safeInterval)
             }
         }
     }
 
-    fun stopCrazyTap(nodeId: Long) {
-        activeRapidJobs.remove(nodeId)?.cancel()
+    fun stopLoopTap(nodeKey: Long) {
+        activeLoopJobs.remove(nodeKey)?.cancel()
     }
 
     fun stopAll() {
-        activeRapidJobs.values.forEach { it.cancel() }
-        activeRapidJobs.clear()
+        activeLoopJobs.values.forEach { it.cancel() }
+        activeLoopJobs.clear()
     }
 
-    fun executeMacro(stepsJson: String, screenWidth: Int, screenHeight: Int) {
+    fun executeMacro(
+        stepsJson: String,
+        screenWidth: Int,
+        screenHeight: Int,
+        onInjection: () -> Unit = {}
+    ) {
         val steps = parseMacroSteps(stepsJson)
         if (steps.isEmpty()) return
         scope.launch {
             for (step in steps) {
                 when (step.type.uppercase()) {
                     "DELAY" -> delay(step.durationMs.toLong().coerceIn(5L, 5000L))
-                    "SWIPE" -> dispatchSwipe(
-                        (step.xRatio * screenWidth).toInt(),
-                        (step.yRatio * screenHeight).toInt(),
-                        (step.endXRatio * screenWidth).toInt(),
-                        (step.endYRatio * screenHeight).toInt(),
-                        step.durationMs
-                    )
+                    "SWIPE" -> {
+                        if (dispatchSwipe(
+                                (step.xRatio * screenWidth).toInt(),
+                                (step.yRatio * screenHeight).toInt(),
+                                (step.endXRatio * screenWidth).toInt(),
+                                (step.endYRatio * screenHeight).toInt(),
+                                step.durationMs
+                            )
+                        ) onInjection()
+                    }
                     else -> {
-                        dispatchTap(
-                            (step.xRatio * screenWidth).toInt(),
-                            (step.yRatio * screenHeight).toInt()
-                        )
+                        if (dispatchTap(
+                                (step.xRatio * screenWidth).toInt(),
+                                (step.yRatio * screenHeight).toInt()
+                            )
+                        ) onInjection()
                         if (step.durationMs > 0) delay(step.durationMs.toLong().coerceAtMost(300L))
                     }
                 }

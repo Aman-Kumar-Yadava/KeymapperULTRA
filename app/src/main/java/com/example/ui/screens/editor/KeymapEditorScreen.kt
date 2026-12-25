@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.ControlCamera
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.PlayCircleOutline
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
@@ -63,7 +64,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -82,9 +82,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.ComponentType
 import com.example.data.model.KeyNode
 import com.example.data.model.NodeColorTag
+import com.example.data.model.TouchBehaviorType
 import com.example.engine.KeyLabelMapper
 import com.example.ui.EditorUiState
 import com.example.ui.components.colorForNodeTag
@@ -94,23 +96,25 @@ import com.example.ui.theme.KfEmeraldConnected
 import com.example.ui.theme.KfIndigoBright
 import com.example.ui.theme.KfIndigoPrimary
 import com.example.ui.theme.KfMagentaDeep
-import com.example.ui.theme.KfMagentaMacro
 import com.example.ui.theme.KfMidnight
 import com.example.ui.theme.KfPanelSurface
 import com.example.ui.theme.KfTextPrimary
-import com.example.ui.theme.KfTextSecondary
 import kotlin.math.roundToInt
 
 @Composable
 fun KeymapEditorScreen(
     state: EditorUiState,
     onSelectNode: (Int?) -> Unit,
+    onOpenNodeSettings: (Int) -> Unit,
+    onCloseNodeSettings: () -> Unit,
     onMoveNode: (Int, Float, Float) -> Unit,
     onUpdateNode: (Int, (KeyNode) -> KeyNode) -> Unit,
     onDeleteNode: (Int) -> Unit,
     onOpenAddDialog: () -> Unit,
     onCloseAddDialog: () -> Unit,
-    onAddComponent: (ComponentType) -> Unit,
+    onAddTemplate: (BattlegroundButtonTemplate) -> Unit,
+    onBindCapturedHotkey: (Int, Int, String) -> Unit,
+    onDismissAutoCapture: () -> Unit,
     onToggleTestMode: () -> Unit,
     onKeyTestTriggered: (String) -> Unit,
     onSave: () -> Unit,
@@ -121,7 +125,9 @@ fun KeymapEditorScreen(
 ) {
     BackHandler {
         when {
+            state.pendingCaptureNodeIndex != null -> onDismissAutoCapture()
             state.isAddComponentDialogOpen -> onCloseAddDialog()
+            state.isConfigPanelOpen -> onCloseNodeSettings()
             state.selectedNodeIndex != null -> onSelectNode(null)
             else -> onExit()
         }
@@ -153,21 +159,18 @@ fun KeymapEditorScreen(
                     }
                     if (matchedIdx >= 0) {
                         activeRippleNodeIndex = matchedIdx
-                        onKeyTestTriggered("Triggered: ${state.nodes[matchedIdx].label} ($label)")
+                        onKeyTestTriggered("Triggered: ${state.nodes[matchedIdx].label} ($label) • ${state.nodes[matchedIdx].touchType.label}")
                     } else {
                         onKeyTestTriggered("Pressed: $label (unmapped)")
                     }
                     true
-                } else {
-                    false
-                }
+                } else false
             }
     ) {
         val isWide = maxWidth >= 600.dp
         val density = LocalDensity.current
         val selectedNode = state.selectedNodeIndex?.let { state.nodes.getOrNull(it) }
 
-        // Background arena image mimicking in-game overlay editor
         val previewPainter = if (LocalInspectionMode.current) {
             painterResource(R.drawable.img_editor_arena_bg)
         } else null
@@ -182,52 +185,27 @@ fun KeymapEditorScreen(
                 .alpha(0.76f)
         )
 
-        // Subtle crosshair & grid lines so node alignment feels surgical
         Canvas(modifier = Modifier.fillMaxSize()) {
             val midX = size.width / 2f
             val midY = size.height / 2f
-            drawLine(
-                color = KfCyanAccent.copy(alpha = 0.14f),
-                start = Offset(midX, 0f),
-                end = Offset(midX, size.height),
-                strokeWidth = 1f
-            )
-            drawLine(
-                color = KfCyanAccent.copy(alpha = 0.14f),
-                start = Offset(0f, midY),
-                end = Offset(size.width, midY),
-                strokeWidth = 1f
-            )
+            drawLine(KfCyanAccent.copy(alpha = 0.14f), Offset(midX, 0f), Offset(midX, size.height), 1f)
+            drawLine(KfCyanAccent.copy(alpha = 0.14f), Offset(0f, midY), Offset(size.width, midY), 1f)
 
-            // Draw swipe arrows for SWIPE nodes
             state.nodes.forEach { n ->
                 if (n.componentType == ComponentType.SWIPE) {
                     val start = Offset(n.xRatio * size.width, n.yRatio * size.height)
                     val end = Offset(n.endXRatio * size.width, n.endYRatio * size.height)
-                    drawLine(
-                        color = colorForNodeTag(n.colorTag).copy(alpha = 0.85f),
-                        start = start,
-                        end = end,
-                        strokeWidth = 4f
-                    )
-                    drawCircle(
-                        color = colorForNodeTag(n.colorTag),
-                        radius = 8f,
-                        center = end
-                    )
+                    drawLine(colorForNodeTag(n.colorTag).copy(alpha = 0.85f), start, end, 4f)
+                    drawCircle(colorForNodeTag(n.colorTag), 8f, end)
                 }
             }
         }
 
-        // Interactive Canvas Area for Draggable Key Nodes
+        // Interactive draggable node canvas
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(
-                    interactionSource = null,
-                    indication = null,
-                    onClick = { onSelectNode(null) }
-                )
+                .clickable(interactionSource = null, indication = null) { onSelectNode(null) }
         ) {
             val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
@@ -268,17 +246,43 @@ fun KeymapEditorScreen(
                         .clickable {
                             if (state.isTestMode) {
                                 activeRippleNodeIndex = index
-                                onKeyTestTriggered("Tapped: ${node.label} [${node.hotkeyLabel}]")
+                                onKeyTestTriggered("Tapped: ${node.label} [${node.hotkeyLabel}] • ${node.touchType.label}")
                             } else {
                                 onSelectNode(index)
                             }
                         }
                         .testTag("editor_node_$index")
                 )
+
+                // Dedicated Settings Gear Icon (48dp target) right next to the selected node!
+                if (isSelected && !state.isTestMode && !state.isConfigPanelOpen) {
+                    val gearOffsetX = (posX + diameterPx - with(density) { 10.dp.toPx() }).roundToInt()
+                    val gearOffsetY = (posY - with(density) { 18.dp.toPx() }).roundToInt().coerceAtLeast(0)
+                    Surface(
+                        onClick = { onOpenNodeSettings(index) },
+                        shape = CircleShape,
+                        color = KfConfigBlue,
+                        border = BorderStroke(1.5.dp, KfCyanAccent),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .offset { IntOffset(gearOffsetX, gearOffsetY) }
+                            .size(48.dp)
+                            .testTag("editor_node_settings_gear_$index")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Customize ${node.label} settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Top Floating Cyber Toolbar mirroring Reference Screenshot 3 (Exit / Add component / Save / Share / Import)
+        // Top Floating Cyber Toolbar
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -298,7 +302,7 @@ fun KeymapEditorScreen(
                 ) {
                     ToolbarAction("Exit", onClick = onExit, testTag = "editor_exit_button")
                     ToolbarDivider()
-                    ToolbarAction("Add\ncomponent", onClick = onOpenAddDialog, accent = true, testTag = "editor_add_button")
+                    ToolbarAction("Add\nControl", onClick = onOpenAddDialog, accent = true, testTag = "editor_add_button")
                     ToolbarDivider()
                     ToolbarAction(
                         if (state.hasUnsavedChanges) "Save*" else "Save",
@@ -321,15 +325,10 @@ fun KeymapEditorScreen(
             }
         }
 
-        // Active Test Mode status strip OR game label badge
         Surface(
-            color = if (state.isTestMode) KfEmeraldConnected.copy(alpha = 0.25f)
-            else KfMidnight.copy(alpha = 0.72f),
+            color = if (state.isTestMode) KfEmeraldConnected.copy(alpha = 0.25f) else KfMidnight.copy(alpha = 0.76f),
             shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(
-                1.dp,
-                if (state.isTestMode) KfEmeraldConnected else KfIndigoBright.copy(alpha = 0.5f)
-            ),
+            border = BorderStroke(1.dp, if (state.isTestMode) KfEmeraldConnected else KfIndigoBright.copy(alpha = 0.5f)),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .padding(14.dp)
@@ -349,7 +348,7 @@ fun KeymapEditorScreen(
                     text = if (state.isTestMode) {
                         state.lastTriggeredLabel ?: "Test Mode: press keyboard keys or tap nodes"
                     } else {
-                        "${state.gameName} • ${state.nodes.size} controls (drag to move, tap to edit)"
+                        "${state.gameName} • ${state.nodes.size} controls • tap node then ⚙ to customize"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = KfTextPrimary,
@@ -359,10 +358,10 @@ fun KeymapEditorScreen(
             }
         }
 
-        // Right-side Configuration Panel (Wide / Landscape — exact match to Screenshots 2 & 4!)
+        // Right side panel (wide/landscape) or bottom panel (compact portrait)
         if (isWide) {
             AnimatedVisibility(
-                visible = selectedNode != null && !state.isTestMode,
+                visible = selectedNode != null && state.isConfigPanelOpen && !state.isTestMode,
                 enter = slideInHorizontally { it } + fadeIn(),
                 exit = slideOutHorizontally { it } + fadeOut(),
                 modifier = Modifier.align(Alignment.CenterEnd)
@@ -372,7 +371,7 @@ fun KeymapEditorScreen(
                         node = selectedNode,
                         onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
                         onDelete = { onDeleteNode(state.selectedNodeIndex) },
-                        onClose = { onSelectNode(null) },
+                        onClose = onCloseNodeSettings,
                         modifier = Modifier
                             .fillMaxWidth(0.46f)
                             .fillMaxHeight()
@@ -380,9 +379,8 @@ fun KeymapEditorScreen(
                 }
             }
         } else {
-            // Compact portrait bottom sheet configuration panel
             AnimatedVisibility(
-                visible = selectedNode != null && !state.isTestMode,
+                visible = selectedNode != null && state.isConfigPanelOpen && !state.isTestMode,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -392,10 +390,10 @@ fun KeymapEditorScreen(
                         node = selectedNode,
                         onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
                         onDelete = { onDeleteNode(state.selectedNodeIndex) },
-                        onClose = { onSelectNode(null) },
+                        onClose = onCloseNodeSettings,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .fillMaxHeight(0.58f)
+                            .fillMaxHeight(0.60f)
                             .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
                     )
                 }
@@ -405,8 +403,19 @@ fun KeymapEditorScreen(
 
     if (state.isAddComponentDialogOpen) {
         AddComponentModal(
-            onSelect = onAddComponent,
+            onSelectTemplate = onAddTemplate,
             onDismiss = onCloseAddDialog
+        )
+    }
+
+    // Immediately capture next keyboard or mouse button whenever a new button is added!
+    val captureIdx = state.pendingCaptureNodeIndex
+    if (captureIdx != null && captureIdx in state.nodes.indices) {
+        val addedNode = state.nodes[captureIdx]
+        HotkeyCaptureDialog(
+            title = "Bind Key/Mouse for \"${addedNode.label}\"",
+            onPicked = { code, label -> onBindCapturedHotkey(captureIdx, code, label) },
+            onDismiss = onDismissAutoCapture
         )
     }
 
@@ -510,74 +519,46 @@ private fun OverlayNodeBadge(
         when (node.componentType) {
             ComponentType.JOYSTICK -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Rounded.ControlCamera,
-                        contentDescription = "Joystick",
-                        tint = accent,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Text(
-                        text = "WASD",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = KfTextPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Icon(Icons.Rounded.ControlCamera, contentDescription = "Joystick", tint = accent, modifier = Modifier.size(28.dp))
+                    Text("WASD", style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, fontWeight = FontWeight.Bold)
                 }
             }
             ComponentType.FPS_VIEW -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Rounded.CenterFocusStrong,
-                        contentDescription = "FPS View",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = node.switchMouseHotkey.ifBlank { "View" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = KfTextPrimary,
-                        maxLines = 1
-                    )
+                    Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "FPS View", tint = Color.White, modifier = Modifier.size(22.dp))
+                    Text(node.switchMouseHotkey.ifBlank { "View" }, style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, maxLines = 1)
                 }
             }
-            ComponentType.FREE_LOOK -> {
-                Icon(Icons.Rounded.Visibility, contentDescription = "Free look", tint = accent, modifier = Modifier.size(20.dp))
-            }
-            ComponentType.MOUSE_SCROLL -> {
-                Icon(Icons.Rounded.Mouse, contentDescription = "Mouse scroll", tint = accent, modifier = Modifier.size(20.dp))
-            }
-            ComponentType.SWIPE -> {
-                Icon(Icons.Rounded.Swipe, contentDescription = "Swipe", tint = accent, modifier = Modifier.size(20.dp))
-            }
+            ComponentType.FREE_LOOK -> Icon(Icons.Rounded.Visibility, contentDescription = "Free look", tint = accent, modifier = Modifier.size(20.dp))
+            ComponentType.MOUSE_SCROLL -> Icon(Icons.Rounded.Mouse, contentDescription = "Mouse scroll", tint = accent, modifier = Modifier.size(20.dp))
+            ComponentType.SWIPE -> Icon(Icons.Rounded.Swipe, contentDescription = "Swipe", tint = accent, modifier = Modifier.size(20.dp))
             ComponentType.MACRO -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.AutoMode, contentDescription = "Macro", tint = KfTextPrimary, modifier = Modifier.size(16.dp))
-                    Text(
-                        text = node.hotkeyLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = KfTextPrimary,
-                        maxLines = 1
-                    )
+                    Text(node.hotkeyLabel, style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, maxLines = 1)
                 }
             }
             else -> {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = if (node.colorTag == NodeColorTag.MAGENTA && node.label.length <= 6) node.label else node.hotkeyLabel,
+                        text = node.hotkeyLabel.ifBlank { node.label },
                         style = MaterialTheme.typography.labelSmall,
                         color = KfTextPrimary,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (node.label != node.hotkeyLabel && node.colorTag != NodeColorTag.MAGENTA) {
-                        Text(
-                            text = node.label.take(6),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent.copy(alpha = 0.9f),
-                            maxLines = 1
-                        )
+                    val modeShort = when (node.touchType) {
+                        TouchBehaviorType.LOOP_TAP -> "LOOP"
+                        TouchBehaviorType.HOLD -> "HOLD"
+                        else -> node.label.take(6)
                     }
+                    Text(
+                        text = modeShort,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent.copy(alpha = 0.92f),
+                        maxLines = 1
+                    )
                 }
             }
         }
