@@ -1,5 +1,7 @@
 package com.example.engine
 
+import android.content.Context
+import android.util.Log
 import android.view.KeyEvent
 import com.example.data.model.ActiveEngineState
 import com.example.data.model.AimScopeConfig
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -62,7 +65,9 @@ class GameInputBridge(
     private val onMouseModeChanged: (MouseControlMode) -> Unit,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val commandScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1)),
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val appContext: Context? = null,
+    private val autoMousePathProvider: (() -> String?)? = null
 ) {
     val keyboardState = KeyboardStateManager()
     val mouseModeMachine = MouseModeMachine(initialMode = MouseControlMode.CURSOR_VISIBLE)
@@ -74,6 +79,13 @@ class GameInputBridge(
 
     private var captureProcess: Process? = null
     private var captureJob: Job? = null
+    private var grabProcess: Process? = null
+    private var grabJob: Job? = null
+    private val evdevLock = Any()
+    @Volatile
+    private var activeGrabbedPath: String? = null
+    @Volatile
+    private var isCaptureRunning: Boolean = false
     private var viewIdleJob: Job? = null
     private var viewTrailingFlushJob: Job? = null
     private val lastAbsXByDevice = ConcurrentHashMap<String, Int>()
@@ -265,8 +277,12 @@ class GameInputBridge(
     }
 
     fun updateDeviceFilters(keyboardEvdevPath: String?, mouseEvdevPath: String?) {
+        val prevMouse = preferredMousePath
         preferredKeyboardPath = keyboardEvdevPath?.takeIf { it.isNotBlank() }
         preferredMousePath = mouseEvdevPath?.takeIf { it.isNotBlank() }
+        if (prevMouse != preferredMousePath && isCaptureRunning && isGameInForeground) {
+            updateMouseGrab(true)
+        }
     }
 
     fun updateConnectionStatus(keyboardConnected: Boolean, mouseConnected: Boolean) {
@@ -292,6 +308,7 @@ class GameInputBridge(
         // Flip the hard safety gate FIRST so no queued coroutine or active loop can fire another tap.
         dispatcher.setInjectionAllowed(inForeground)
         if (!inForeground && prev) {
+            updateMouseGrab(false)
             keyboardState.clearAll()
             viewAimEngine.clearPendingDeltas()
             isScopeSwitched = false
@@ -314,6 +331,7 @@ class GameInputBridge(
             }
         } else if (!inForeground) {
             // Even on repeated false calls (e.g., screen off while already transitioning), ensure all loops are stopped.
+            updateMouseGrab(false)
             viewIdleJob?.cancel()
             viewTrailingFlushJob?.cancel()
             viewHoldKeyActive = false
@@ -322,6 +340,9 @@ class GameInputBridge(
             dispatcher.stopAll()
         } else if (inForeground && !prev) {
             viewAimEngine.resetAnchor()
+            if (isCaptureRunning) {
+                updateMouseGrab(true)
+            }
             syncSystemCursorVisibility()
             refreshGrabDiagnostics()
             emitCursorSnapshot()
@@ -541,6 +562,10 @@ class GameInputBridge(
                 return@launch
             }
             captureProcess = proc
+            isCaptureRunning = true
+            if (isGameInForeground) {
+                updateMouseGrab(true)
+            }
             syncSystemCursorVisibility()
             refreshGrabDiagnostics()
             emitCursorSnapshot()
@@ -558,7 +583,11 @@ class GameInputBridge(
                 BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
-                        processEvdevLine(line)
+                        synchronized(evdevLock) {
+                            if (!shouldSkipObservedLine(line)) {
+                                processEvdevLine(line)
+                            }
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -568,6 +597,10 @@ class GameInputBridge(
                         lastError = err.message ?: "Stream stopped"
                     )
                 }
+            }
+            if (captureProcess === proc) {
+                isCaptureRunning = false
+                updateMouseGrab(false)
             }
             updateDiagnostics { it.copy(isCapturing = false) }
         }
@@ -581,8 +614,139 @@ class GameInputBridge(
                 BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
                     while (true) {
                         val line = reader.readLine() ?: break
-                        processEvdevLine(line)
+                        synchronized(evdevLock) {
+                            if (!shouldSkipObservedLine(line)) {
+                                processEvdevLine(line)
+                            }
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    private fun shouldSkipObservedLine(line: String): Boolean {
+        val grabbed = activeGrabbedPath ?: return false
+        return line.startsWith("$grabbed:")
+    }
+
+    internal fun updateMouseGrab(grab: Boolean) {
+        grabJob?.cancel()
+        grabJob = null
+        runCatching { grabProcess?.destroy() }
+        grabProcess = null
+        val wasGrabbed = activeGrabbedPath != null
+        activeGrabbedPath = null
+
+        if (!grab) {
+            if (wasGrabbed && isGameInForeground) {
+                syncSystemCursorVisibility()
+                refreshGrabDiagnostics()
+                emitCursorSnapshot()
+            }
+            return
+        }
+
+        val mouse = preferredMousePath?.takeIf { it.isNotBlank() }
+            ?: autoMousePathProvider?.invoke()?.takeIf { it.isNotBlank() }
+        if (mouse == null) {
+            Log.w(TAG, "mousegrab skipped: no mouse evdev path resolved")
+            updateDiagnostics {
+                it.copy(lastError = "No mouse evdev device selected for exclusive grab.")
+            }
+            return
+        }
+        if (!isValidEvdevPath(mouse)) {
+            Log.w(TAG, "mousegrab skipped: invalid evdev path '$mouse'")
+            return
+        }
+        val ctx = appContext ?: return
+        val nativeDir = ctx.applicationInfo?.nativeLibraryDir ?: return
+        val binFile = File(nativeDir, "libmousegrab.so")
+        if (!binFile.exists() || !binFile.canExecute()) {
+            Log.i(TAG, "libmousegrab.so not bundled at ${binFile.absolutePath}; using getevent observer")
+            updateDiagnostics {
+                it.copy(cursorStatusMessage = "libmousegrab.so not bundled in this build — build with NDK/CMake for EVIOCGRAB.")
+            }
+            return
+        }
+
+        val binPath = binFile.absolutePath
+        val proc = privilegeManager.openPrivilegedStreamProcess("exec '$binPath' '$mouse'")
+        if (proc == null) {
+            Log.w(TAG, "mousegrab failed to launch privileged process")
+            updateDiagnostics {
+                it.copy(lastError = "Failed to launch mousegrab process.")
+            }
+            return
+        }
+        grabProcess = proc
+        grabJob = scope.launch(Dispatchers.IO) {
+            val errReaderJob = launch(Dispatchers.IO) {
+                runCatching {
+                    BufferedReader(InputStreamReader(proc.errorStream)).use { errReader ->
+                        while (true) {
+                            val errLine = errReader.readLine() ?: break
+                            if (errLine.isNotBlank()) {
+                                Log.w(TAG, "mousegrab stderr: $errLine")
+                            }
+                        }
+                    }
+                }
+            }
+            var grabError: String? = null
+            runCatching {
+                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        when {
+                            line.startsWith("GRABBED:") -> {
+                                val confirmed = line.removePrefix("GRABBED:").trim()
+                                if (confirmed == mouse) {
+                                    activeGrabbedPath = confirmed
+                                    Log.i(TAG, "Exclusive EVIOCGRAB active on $confirmed")
+                                    customCursorEngine.updateSystemCursorState(
+                                        SystemCursorState.HIDDEN_PRIVILEGED,
+                                        "OS mouse grabbed via EVIOCGRAB ($confirmed)"
+                                    )
+                                    refreshGrabDiagnostics()
+                                    emitCursorSnapshot()
+                                }
+                            }
+                            line.startsWith("open:") || line.startsWith("grab:") -> {
+                                grabError = line.trim()
+                                Log.w(TAG, "mousegrab error: $grabError")
+                                activeGrabbedPath = null
+                                updateDiagnostics {
+                                    it.copy(
+                                        lastError = "mousegrab $grabError",
+                                        cursorStatusMessage = "Mouse grab failed ($grabError)"
+                                    )
+                                }
+                            }
+                            else -> {
+                                synchronized(evdevLock) {
+                                    processEvdevLine(line)
+                                }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "mousegrab stream ended: ${err.message}")
+            }
+            errReaderJob.cancel()
+            if (grabProcess === proc) {
+                grabProcess = null
+                if (activeGrabbedPath == mouse) {
+                    activeGrabbedPath = null
+                    if (isGameInForeground) {
+                        syncSystemCursorVisibility()
+                        refreshGrabDiagnostics()
+                        emitCursorSnapshot()
+                    }
+                } else if (grabError != null) {
+                    refreshGrabDiagnostics()
                 }
             }
         }
@@ -604,6 +768,8 @@ class GameInputBridge(
     }
 
     private fun stopCaptureInternal(keepForeground: Boolean) {
+        isCaptureRunning = false
+        updateMouseGrab(false)
         if (!keepForeground) {
             isGameInForeground = false
             dispatcher.setInjectionAllowed(false)
@@ -1364,5 +1530,13 @@ class GameInputBridge(
 
     private inline fun updateDiagnostics(transform: (InputBridgeDiagnostics) -> InputBridgeDiagnostics) {
         _diagnostics.value = transform(_diagnostics.value)
+    }
+
+    companion object {
+        private const val TAG = "GameInputBridge"
+        private val EVDEV_PATH_REGEX = Regex("^/dev/input/event\\d+$")
+
+        fun isValidEvdevPath(path: String?): Boolean =
+            path != null && EVDEV_PATH_REGEX.matches(path)
     }
 }

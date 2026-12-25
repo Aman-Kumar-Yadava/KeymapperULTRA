@@ -398,13 +398,23 @@ class KeymapOverlayService : Service() {
                 showLabels = profile.showKeyLabels
             }
 
-            // Apply preferred peripheral filters if configured
+            // Ensure evdev paths are probed before starting exclusive mouse grab (EVIOCGRAB)
+            if (app.container.deviceRegistry.devices.value.none { it.isMouse && it.evdevPath != null }) {
+                val rawProbed = withContext(Dispatchers.IO) {
+                    app.container.privilegeManager.probeEvdevDevices()
+                }
+                if (!rawProbed.isNullOrBlank()) {
+                    val rootReady = app.container.privilegeManager.status.value.activeEngine ==
+                        com.example.data.model.ActiveEngineState.ROOT_READY
+                    app.container.deviceRegistry.updatePrivilegedEvdevMap(rawProbed, rootReady)
+                }
+            }
+
+            // Apply preferred peripheral filters (auto-selecting best mouse so EVIOCGRAB has a path)
             val kbPath = prefs.preferredKeyboardDescriptor
                 .takeIf { it.isNotBlank() }
                 ?.let { app.container.deviceRegistry.findBestKeyboard(it)?.evdevPath }
-            val mousePath = prefs.preferredMouseDescriptor
-                .takeIf { it.isNotBlank() }
-                ?.let { app.container.deviceRegistry.findBestMouse(it)?.evdevPath }
+            val mousePath = app.container.deviceRegistry.findBestMouse(prefs.preferredMouseDescriptor)?.evdevPath
             app.container.inputBridge.updateDeviceFilters(kbPath, mousePath)
             app.container.inputBridge.updateCursorPreferences(
                 customCursorEnabled = customCursorEnabled,

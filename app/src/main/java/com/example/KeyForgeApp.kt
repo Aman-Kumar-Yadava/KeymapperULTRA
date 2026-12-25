@@ -25,12 +25,6 @@ class AppContainer(application: Application) {
     @Volatile
     var onMouseModeCallback: ((MouseControlMode) -> Unit)? = null
 
-    val inputBridge: GameInputBridge = GameInputBridge(
-        privilegeManager = privilegeManager,
-        dispatcher = inputDispatcher,
-        onMouseModeChanged = { mode -> onMouseModeCallback?.invoke(mode) }
-    )
-
     val deviceRegistry: DeviceRegistry = DeviceRegistry(
         context = application,
         onDeviceDisconnected = { device ->
@@ -41,6 +35,14 @@ class AppContainer(application: Application) {
             inputBridge.onDeviceConnected(device)
             syncDeviceFlags()
         }
+    )
+
+    val inputBridge: GameInputBridge = GameInputBridge(
+        privilegeManager = privilegeManager,
+        dispatcher = inputDispatcher,
+        onMouseModeChanged = { mode -> onMouseModeCallback?.invoke(mode) },
+        appContext = application,
+        autoMousePathProvider = { deviceRegistry.findBestMouse("")?.evdevPath }
     )
 
     fun syncDeviceFlags() {

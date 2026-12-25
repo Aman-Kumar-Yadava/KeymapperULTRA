@@ -661,6 +661,8 @@ object TouchInjectorServer {
                     setDisplayIdMethod?.invoke(cancelEv, 0)
                     method.invoke(im, cancelEv, INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT)
                     cancelEv.recycle()
+                    active.fill(false)
+                    consecutiveFailures = 0
                 }
             }
         } else {

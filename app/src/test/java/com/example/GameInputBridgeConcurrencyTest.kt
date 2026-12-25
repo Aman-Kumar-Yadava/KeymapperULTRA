@@ -576,4 +576,52 @@ class GameInputBridgeConcurrencyTest {
         val viewMoves = sink.commands.count { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
         assertTrue("Coalesced mouse burst should emit compact smooth steps (got $viewMoves)", viewMoves in 1..4)
     }
+
+    @Test
+    fun evdevPathValidationRejectsUnsafePaths() {
+        assertTrue(GameInputBridge.isValidEvdevPath("/dev/input/event0"))
+        assertTrue(GameInputBridge.isValidEvdevPath("/dev/input/event12"))
+        assertFalse(GameInputBridge.isValidEvdevPath(null))
+        assertFalse(GameInputBridge.isValidEvdevPath(""))
+        assertFalse(GameInputBridge.isValidEvdevPath("/dev/input/event"))
+        assertFalse(GameInputBridge.isValidEvdevPath("/dev/input/event2; id"))
+        assertFalse(GameInputBridge.isValidEvdevPath("/dev/input/event2' && rm -rf /"))
+        assertFalse(GameInputBridge.isValidEvdevPath("/dev/input/mouse0"))
+    }
+
+    @Test
+    fun mousegrabOutputFormatDrivesNegativeRelativeDeltaAndKeepsWasdHeld() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        bridge.updateMapping(
+            listOf(
+                KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+                KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.74f, yRatio = 0.48f)
+            ),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Hold W while receiving exact mousegrab.c formatted negative REL_X (-10 = fffffff6)
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W DOWN")
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X fffffff6")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        val viewSlot = dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW)
+        assertNotNull("Negative hex REL_X from mousegrab must activate View slot", viewSlot)
+        val moveCmd = sink.commands.lastOrNull { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
+        assertNotNull("Expected View move command", moveCmd)
+        val moveX = moveCmd!!.split(' ')[2].toFloat()
+        assertTrue("Negative REL_X must move camera touch left of anchor (got $moveX)", moveX < 0.74f * 2400f)
+    }
 }

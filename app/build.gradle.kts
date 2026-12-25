@@ -64,6 +64,26 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  val sdkDir = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+  val hasAndroidNdk = !System.getenv("ANDROID_NDK_HOME").isNullOrBlank() ||
+    !System.getenv("ANDROID_NDK_ROOT").isNullOrBlank() ||
+    (sdkDir != null && file("$sdkDir/ndk").listFiles()?.any { it.isDirectory } == true)
+  val hasAndroidCmake = (sdkDir != null && file("$sdkDir/cmake").listFiles()?.any { it.isDirectory } == true) ||
+    System.getenv("PATH").orEmpty().split(System.getProperty("path.separator") ?: ":").any { dir ->
+      dir.isNotBlank() && file("$dir/cmake").isFile
+    }
+  if (hasAndroidNdk && hasAndroidCmake) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+      }
+    }
+  }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
