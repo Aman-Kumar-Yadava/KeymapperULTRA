@@ -523,7 +523,7 @@ private fun CustomCursorSettingsCard(
                 )
                 SettingsToggleRow(
                     title = "Prevent Duplicate Cursors",
-                    subtitle = "On by default so OS and custom cursors never appear together. Turn off only for dual preview if your ROM blocks hiding.",
+                    subtitle = "Off by default so KeyForge's cursor always appears. Turn on to hide it whenever the OS cursor cannot be hidden.",
                     checked = preferences.preventDuplicateCursors,
                     onCheckedChange = onSetPreventDuplicateCursors
                 )

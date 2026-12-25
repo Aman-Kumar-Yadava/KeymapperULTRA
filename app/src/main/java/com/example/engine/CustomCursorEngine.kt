@@ -34,7 +34,7 @@ class CustomCursorEngine {
     private var xPx: Float = 1200f
     private var yPx: Float = 540f
     private var customCursorEnabled: Boolean = true
-    private var preventDuplicateCursors: Boolean = true
+    private var preventDuplicateCursors: Boolean = false
     private var cursorSpeed: Float = 1.0f
     private var systemCursorState: SystemCursorState = SystemCursorState.VISIBLE
     private var lastSystemMessage: String? = null

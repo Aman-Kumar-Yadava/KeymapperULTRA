@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AimScopeConfig
 import com.example.data.model.AimScopeMode
+import com.example.data.model.FireViewConfig
 import com.example.data.model.FpsViewConfig
 import com.example.data.model.HoldBehavior
 import com.example.data.model.HoldConfig
@@ -750,4 +751,196 @@ fun MacroSettingsPanel(
             }
         )
     }
+}
+
+/**
+ * Dedicated Fire + View (Drag-Fire) settings panel.
+ * Holds fire down at its placed coordinate and smoothly takes over camera control from VIEW
+ * for as long as the trigger key/mouse button is pressed.
+ */
+@Composable
+fun FireViewSettingsPanel(
+    config: FireViewConfig,
+    onChange: (FireViewConfig) -> Unit,
+    onRequestCapture: (String) -> Unit,
+    onShowHelp: (String, String) -> Unit
+) {
+    ConfigSectionLabel("Fire + View (Drag-Fire)")
+    Surface(
+        color = KfAmberWarning.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, KfAmberWarning.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = "While held, pauses VIEW, holds fire at this button, and routes mouse movement directly to drag-aim smoothly.",
+            style = MaterialTheme.typography.bodySmall,
+            color = KfTextPrimary.copy(alpha = 0.92f),
+            modifier = Modifier.padding(10.dp)
+        )
+    }
+
+    HotkeyBindRow(
+        label = "Fire + View Trigger",
+        valueLabel = config.hotkeyLabel.ifBlank { "Mouse-L" },
+        onModify = { onRequestCapture("fireViewTrigger") }
+    )
+
+    StepperSliderRow(
+        label = "Fire Button X (%)",
+        value = config.xRatio * 100f,
+        range = 3f..97f,
+        displayText = "${(config.xRatio * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { onChange(config.copy(xRatio = (it / 100f).coerceIn(0.03f, 0.97f))) }
+    )
+    StepperSliderRow(
+        label = "Fire Button Y (%)",
+        value = config.yRatio * 100f,
+        range = 5f..95f,
+        displayText = "${(config.yRatio * 100).roundToInt()}%",
+        step = 1f,
+        onChange = { onChange(config.copy(yRatio = (it / 100f).coerceIn(0.05f, 0.95f))) }
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Camera Feel During Fire")
+
+    ConfigSwitchRow(
+        label = "Use FPS View Sensitivity",
+        checked = config.useViewSensitivity,
+        onCheckedChange = { onChange(config.copy(useViewSensitivity = it)) },
+        onHelp = {
+            onShowHelp(
+                "Use FPS View Sensitivity",
+                "When enabled, Fire + View inherits the exact sensitivity, ADS scope override, inversion, speed, and smoothing from your FPS View button for an invisible handoff."
+            )
+        }
+    )
+
+    if (!config.useViewSensitivity) {
+        StepperSliderRow(
+            label = "Horizontal Sensitivity (X)",
+            value = config.sensitivityX.toFloat(),
+            range = 1f..1000f,
+            displayText = "${config.sensitivityX}",
+            step = 5f,
+            onChange = { onChange(config.copy(sensitivityX = it.roundToInt().coerceIn(1, 1000))) }
+        )
+        StepperSliderRow(
+            label = "Vertical Sensitivity (Y)",
+            value = config.sensitivityY.toFloat(),
+            range = 1f..1000f,
+            displayText = "${config.sensitivityY}",
+            step = 5f,
+            onChange = { onChange(config.copy(sensitivityY = it.roundToInt().coerceIn(1, 1000))) }
+        )
+        StepperSliderRow(
+            label = "Camera Speed",
+            value = config.cameraSpeed,
+            range = 0.3f..2.5f,
+            displayText = "${(config.cameraSpeed * 100).roundToInt()}%",
+            step = 0.05f,
+            onChange = { onChange(config.copy(cameraSpeed = it.coerceIn(0.3f, 2.5f))) }
+        )
+        ConfigSwitchRow(
+            label = "Invert X Axis",
+            checked = config.invertX,
+            onCheckedChange = { onChange(config.copy(invertX = it)) }
+        )
+        ConfigSwitchRow(
+            label = "Invert Y Axis",
+            checked = config.invertY,
+            onCheckedChange = { onChange(config.copy(invertY = it)) }
+        )
+        ConfigSwitchRow(
+            label = "Smooth Aim Curve",
+            checked = config.smoothAimCurve,
+            onCheckedChange = { onChange(config.copy(smoothAimCurve = it)) }
+        )
+    }
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Drag & Spray Safety")
+
+    ConfigSwitchRow(
+        label = "Keep Firing at Edge (No Lift)",
+        checked = config.keepFiringAtEdge,
+        onCheckedChange = { onChange(config.copy(keepFiringAtEdge = it)) },
+        onHelp = {
+            onShowHelp(
+                "Keep Firing at Edge",
+                "Clamps the virtual firing finger inside the drag bounds instead of lifting and re-pressing, preventing dropped bullets during long sprays."
+            )
+        }
+    )
+
+    ConfigSwitchRow(
+        label = "Custom Drag Bounds",
+        checked = config.customDragBounds,
+        onCheckedChange = { onChange(config.copy(customDragBounds = it)) }
+    )
+    if (config.customDragBounds) {
+        StepperSliderRow(
+            label = "Left Bound (%)",
+            value = config.boundsLeft * 100f,
+            range = 2f..85f,
+            displayText = "${(config.boundsLeft * 100).roundToInt()}%",
+            step = 1f,
+            onChange = {
+                val l = (it / 100f).coerceIn(0.02f, config.boundsRight - 0.10f)
+                onChange(config.copy(boundsLeft = l))
+            }
+        )
+        StepperSliderRow(
+            label = "Top Bound (%)",
+            value = config.boundsTop * 100f,
+            range = 2f..80f,
+            displayText = "${(config.boundsTop * 100).roundToInt()}%",
+            step = 1f,
+            onChange = {
+                val t = (it / 100f).coerceIn(0.02f, config.boundsBottom - 0.10f)
+                onChange(config.copy(boundsTop = t))
+            }
+        )
+        StepperSliderRow(
+            label = "Right Bound (%)",
+            value = config.boundsRight * 100f,
+            range = 15f..98f,
+            displayText = "${(config.boundsRight * 100).roundToInt()}%",
+            step = 1f,
+            onChange = {
+                val r = (it / 100f).coerceIn(config.boundsLeft + 0.10f, 0.98f)
+                onChange(config.copy(boundsRight = r))
+            }
+        )
+        StepperSliderRow(
+            label = "Bottom Bound (%)",
+            value = config.boundsBottom * 100f,
+            range = 15f..98f,
+            displayText = "${(config.boundsBottom * 100).roundToInt()}%",
+            step = 1f,
+            onChange = {
+                val b = (it / 100f).coerceIn(config.boundsTop + 0.10f, 0.98f)
+                onChange(config.copy(boundsBottom = b))
+            }
+        )
+    }
+
+    StepperSliderRow(
+        label = "Press Delay (ms)",
+        value = config.pressDelayMs.toFloat(),
+        range = 0f..300f,
+        displayText = "${config.pressDelayMs} ms",
+        step = 5f,
+        onChange = { onChange(config.copy(pressDelayMs = it.roundToInt())) }
+    )
+    StepperSliderRow(
+        label = "Release Delay (ms)",
+        value = config.releaseDelayMs.toFloat(),
+        range = 0f..300f,
+        displayText = "${config.releaseDelayMs} ms",
+        step = 5f,
+        onChange = { onChange(config.copy(releaseDelayMs = it.roundToInt())) }
+    )
 }

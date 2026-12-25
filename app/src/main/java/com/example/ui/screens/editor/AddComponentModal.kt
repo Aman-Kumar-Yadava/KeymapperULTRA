@@ -75,6 +75,7 @@ private fun iconForTemplate(tmpl: BattlegroundButtonTemplate): ImageVector = whe
     tmpl.defaultTouchType == TouchBehaviorType.LOOP_TAP -> Icons.Rounded.FlashOn
     tmpl.componentType == ComponentType.JOYSTICK -> Icons.Rounded.ControlCamera
     tmpl.componentType == ComponentType.FPS_VIEW -> Icons.Rounded.CenterFocusStrong
+    tmpl.componentType == ComponentType.FIRE_VIEW -> Icons.Rounded.MyLocation
     tmpl.componentType == ComponentType.FREE_LOOK -> Icons.Rounded.Visibility
     tmpl.componentType == ComponentType.MOUSE_PICK -> Icons.Rounded.MyLocation
     tmpl.componentType == ComponentType.MOUSE_SCROLL -> Icons.Rounded.Mouse

@@ -211,6 +211,7 @@ class InputDispatcher(
     companion object {
         const val OWNER_JOYSTICK = "sys_joystick"
         const val OWNER_VIEW = "sys_view"
+        const val OWNER_FIRE_VIEW = "sys_fire_view"
         const val OWNER_CURSOR_CLICK = "sys_cursor_click"
         const val OWNER_SWIPE_PREFIX = "swipe_"
         const val OWNER_MACRO_PREFIX = "macro_"
@@ -472,6 +473,31 @@ class InputDispatcher(
     }
 
     /**
+     * Atomically hands off Slot 1 (PointerScope.VIEW_CAMERA) from OWNER_VIEW to OWNER_FIRE_VIEW,
+     * pressing down directly at (fireX, fireY) so firing and camera control begin together with
+     * zero overlap/double-rotation and without disturbing WASD (Slot 0) or action buttons (Slots 2..8).
+     */
+    fun switchViewToFireView(
+        fireX: Float,
+        fireY: Float,
+        onInjection: () -> Unit = {}
+    ): Boolean {
+        val ok = synchronized(dispatchLock) {
+            if (!sink.isReady || !isInjectionAllowed) return@synchronized false
+            if (slotAllocator.get(OWNER_VIEW) != null) {
+                pointerUp(OWNER_VIEW)
+            }
+            if (slotAllocator.get(OWNER_FIRE_VIEW) != null) {
+                pointerMove(OWNER_FIRE_VIEW, fireX, fireY)
+            } else {
+                pointerDown(OWNER_FIRE_VIEW, PointerScope.VIEW_CAMERA, fireX, fireY)
+            }
+        }
+        if (ok) onInjection()
+        return ok
+    }
+
+    /**
      * Ordered FPS View camera pointer update using dedicated Slot 1.
      * Fully atomic under dispatchLock so Slot 0 (WASD) is never interrupted or reordered.
      */
@@ -482,23 +508,68 @@ class InputDispatcher(
         endY: Float,
         needsReanchor: Boolean,
         onInjection: () -> Unit = {}
+    ): Boolean = updateCameraDelta(
+        ownerKey = OWNER_VIEW,
+        otherOwnerKey = OWNER_FIRE_VIEW,
+        anchorX = anchorX,
+        anchorY = anchorY,
+        endX = endX,
+        endY = endY,
+        needsReanchor = needsReanchor,
+        onInjection = onInjection
+    )
+
+    /**
+     * Ordered Fire + View camera drag pointer update using dedicated Slot 1.
+     * Atomically guarantees OWNER_VIEW is lifted so both can never steer camera simultaneously.
+     */
+    fun updateFireViewDelta(
+        anchorX: Float,
+        anchorY: Float,
+        endX: Float,
+        endY: Float,
+        needsReanchor: Boolean,
+        onInjection: () -> Unit = {}
+    ): Boolean = updateCameraDelta(
+        ownerKey = OWNER_FIRE_VIEW,
+        otherOwnerKey = OWNER_VIEW,
+        anchorX = anchorX,
+        anchorY = anchorY,
+        endX = endX,
+        endY = endY,
+        needsReanchor = needsReanchor,
+        onInjection = onInjection
+    )
+
+    private fun updateCameraDelta(
+        ownerKey: String,
+        otherOwnerKey: String,
+        anchorX: Float,
+        anchorY: Float,
+        endX: Float,
+        endY: Float,
+        needsReanchor: Boolean,
+        onInjection: () -> Unit
     ): Boolean {
         val ok = synchronized(dispatchLock) {
             if (!sink.isReady || !isInjectionAllowed) return@synchronized false
-            val existing = slotAllocator.get(OWNER_VIEW)
+            if (slotAllocator.get(otherOwnerKey) != null) {
+                pointerUp(otherOwnerKey)
+            }
+            val existing = slotAllocator.get(ownerKey)
             if (existing == null) {
-                val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
+                val dOk = pointerDown(ownerKey, PointerScope.VIEW_CAMERA, anchorX, anchorY)
                 val moved = kotlin.math.abs(endX - anchorX) >= 0.05f || kotlin.math.abs(endY - anchorY) >= 0.05f
-                val mOk = if (dOk && moved) pointerMove(OWNER_VIEW, endX, endY) else dOk
+                val mOk = if (dOk && moved) pointerMove(ownerKey, endX, endY) else dOk
                 dOk && mOk
             } else if (needsReanchor) {
-                pointerUp(OWNER_VIEW)
-                val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
+                pointerUp(ownerKey)
+                val dOk = pointerDown(ownerKey, PointerScope.VIEW_CAMERA, anchorX, anchorY)
                 val moved = kotlin.math.abs(endX - anchorX) >= 0.05f || kotlin.math.abs(endY - anchorY) >= 0.05f
-                val mOk = if (dOk && moved) pointerMove(OWNER_VIEW, endX, endY) else dOk
+                val mOk = if (dOk && moved) pointerMove(ownerKey, endX, endY) else dOk
                 dOk && mOk
             } else {
-                pointerMove(OWNER_VIEW, endX, endY)
+                pointerMove(ownerKey, endX, endY)
             }
         }
         if (ok) onInjection()
@@ -507,6 +578,10 @@ class InputDispatcher(
 
     fun releaseViewPointer() {
         pointerUp(OWNER_VIEW)
+    }
+
+    fun releaseFireView() {
+        pointerUp(OWNER_FIRE_VIEW)
     }
 
     fun stopJoystick() {

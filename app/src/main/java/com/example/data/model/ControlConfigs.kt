@@ -10,6 +10,7 @@ import org.json.JSONObject
 enum class ControlSettingsKind(val title: String) {
     MOVEMENT_WASD("Movement Settings (WASD)"),
     FPS_VIEW("FPS View Settings"),
+    FIRE_VIEW("Fire + View Settings"),
     NORMAL_TAP("Tap Settings"),
     HOLD("Hold Settings"),
     REPEATED_TAP("Repeated Tap Settings"),
@@ -107,6 +108,30 @@ data class FpsViewConfig(
     val mouseDisplayPosition: MouseDisplayPosition = MouseDisplayPosition.CENTER
 ) : ControlConfig {
     override val kind: ControlSettingsKind get() = ControlSettingsKind.FPS_VIEW
+}
+
+data class FireViewConfig(
+    val hotkeyCode: Int = -1, // KeyLabelMapper.CODE_MOUSE_LEFT
+    val hotkeyLabel: String = "Mouse-L",
+    val xRatio: Float = 0.85f,
+    val yRatio: Float = 0.70f,
+    val useViewSensitivity: Boolean = true,
+    val sensitivityX: Int = 104,
+    val sensitivityY: Int = 118,
+    val invertX: Boolean = false,
+    val invertY: Boolean = false,
+    val cameraSpeed: Float = 1.0f,
+    val smoothAimCurve: Boolean = true,
+    val keepFiringAtEdge: Boolean = true,
+    val customDragBounds: Boolean = false,
+    val boundsLeft: Float = 0.08f,
+    val boundsTop: Float = 0.08f,
+    val boundsRight: Float = 0.96f,
+    val boundsBottom: Float = 0.94f,
+    val pressDelayMs: Int = 0,
+    val releaseDelayMs: Int = 0
+) : ControlConfig {
+    override val kind: ControlSettingsKind get() = ControlSettingsKind.FIRE_VIEW
 }
 
 data class TapConfig(
@@ -255,6 +280,27 @@ object ControlConfigCodec {
                 o.put("hidePointerInViewMode", config.hidePointerInViewMode)
                 o.put("mouseDisplayPosition", config.mouseDisplayPosition.name)
             }
+            is FireViewConfig -> {
+                o.put("hotkeyCode", config.hotkeyCode)
+                o.put("hotkeyLabel", config.hotkeyLabel)
+                o.put("xRatio", config.xRatio.toDouble())
+                o.put("yRatio", config.yRatio.toDouble())
+                o.put("useViewSensitivity", config.useViewSensitivity)
+                o.put("sensitivityX", config.sensitivityX)
+                o.put("sensitivityY", config.sensitivityY)
+                o.put("invertX", config.invertX)
+                o.put("invertY", config.invertY)
+                o.put("cameraSpeed", config.cameraSpeed.toDouble())
+                o.put("smoothAimCurve", config.smoothAimCurve)
+                o.put("keepFiringAtEdge", config.keepFiringAtEdge)
+                o.put("customDragBounds", config.customDragBounds)
+                o.put("boundsLeft", config.boundsLeft.toDouble())
+                o.put("boundsTop", config.boundsTop.toDouble())
+                o.put("boundsRight", config.boundsRight.toDouble())
+                o.put("boundsBottom", config.boundsBottom.toDouble())
+                o.put("pressDelayMs", config.pressDelayMs)
+                o.put("releaseDelayMs", config.releaseDelayMs)
+            }
             is TapConfig -> {
                 o.put("hotkeyCode", config.hotkeyCode)
                 o.put("hotkeyLabel", config.hotkeyLabel)
@@ -391,6 +437,27 @@ object ControlConfigCodec {
                         MouseDisplayPosition.valueOf(o.optString("mouseDisplayPosition", fallbackNode.mouseDisplayPosition.name))
                     }.getOrDefault(fallbackNode.mouseDisplayPosition)
                 )
+                ControlSettingsKind.FIRE_VIEW -> FireViewConfig(
+                    hotkeyCode = o.optInt("hotkeyCode", fallbackNode.hotkeyCode),
+                    hotkeyLabel = o.optString("hotkeyLabel", fallbackNode.hotkeyLabel.ifBlank { "Mouse-L" }),
+                    xRatio = o.optDouble("xRatio", fallbackNode.xRatio.toDouble()).toFloat().coerceIn(0.03f, 0.97f),
+                    yRatio = o.optDouble("yRatio", fallbackNode.yRatio.toDouble()).toFloat().coerceIn(0.05f, 0.95f),
+                    useViewSensitivity = o.optBoolean("useViewSensitivity", true),
+                    sensitivityX = o.optInt("sensitivityX", fallbackNode.sensitivityX).coerceIn(1, 1000),
+                    sensitivityY = o.optInt("sensitivityY", fallbackNode.sensitivityY).coerceIn(1, 1000),
+                    invertX = o.optBoolean("invertX", false),
+                    invertY = o.optBoolean("invertY", false),
+                    cameraSpeed = o.optDouble("cameraSpeed", 1.0).toFloat().coerceIn(0.3f, 2.5f),
+                    smoothAimCurve = o.optBoolean("smoothAimCurve", fallbackNode.smoothAimCurve),
+                    keepFiringAtEdge = o.optBoolean("keepFiringAtEdge", true),
+                    customDragBounds = o.optBoolean("customDragBounds", fallbackNode.customViewFrame),
+                    boundsLeft = o.optDouble("boundsLeft", 0.08).toFloat().coerceIn(0.02f, 0.85f),
+                    boundsTop = o.optDouble("boundsTop", 0.08).toFloat().coerceIn(0.02f, 0.80f),
+                    boundsRight = o.optDouble("boundsRight", 0.96).toFloat().coerceIn(0.15f, 0.98f),
+                    boundsBottom = o.optDouble("boundsBottom", 0.94).toFloat().coerceIn(0.15f, 0.98f),
+                    pressDelayMs = o.optInt("pressDelayMs", fallbackNode.pressDelayMs).coerceIn(0, 500),
+                    releaseDelayMs = o.optInt("releaseDelayMs", fallbackNode.releaseDelayMs).coerceIn(0, 500)
+                )
                 ControlSettingsKind.NORMAL_TAP -> TapConfig(
                     hotkeyCode = o.optInt("hotkeyCode", fallbackNode.hotkeyCode),
                     hotkeyLabel = o.optString("hotkeyLabel", fallbackNode.hotkeyLabel),
@@ -514,6 +581,22 @@ object ControlConfigCodec {
             hidePointerInViewMode = if (node.configJson.isBlank()) true else node.switchMouseDisplay,
             mouseDisplayPosition = node.mouseDisplayPosition
         )
+        ComponentType.FIRE_VIEW -> FireViewConfig(
+            hotkeyCode = if (node.hotkeyCode != 0) node.hotkeyCode else -1,
+            hotkeyLabel = node.hotkeyLabel.ifBlank { "Mouse-L" },
+            xRatio = node.xRatio.coerceIn(0.03f, 0.97f),
+            yRatio = node.yRatio.coerceIn(0.05f, 0.95f),
+            sensitivityX = node.sensitivityX.coerceIn(1, 1000),
+            sensitivityY = node.sensitivityY.coerceIn(1, 1000),
+            smoothAimCurve = node.smoothAimCurve,
+            customDragBounds = node.customViewFrame,
+            boundsLeft = if (node.customViewFrame) node.viewFrameLeft.coerceIn(0.02f, 0.85f) else 0.08f,
+            boundsTop = if (node.customViewFrame) node.viewFrameTop.coerceIn(0.02f, 0.80f) else 0.08f,
+            boundsRight = if (node.customViewFrame) node.viewFrameRight.coerceIn(0.15f, 0.98f) else 0.96f,
+            boundsBottom = if (node.customViewFrame) node.viewFrameBottom.coerceIn(0.15f, 0.98f) else 0.94f,
+            pressDelayMs = node.pressDelayMs.coerceIn(0, 500),
+            releaseDelayMs = node.releaseDelayMs.coerceIn(0, 500)
+        )
         ComponentType.MOUSE_PICK -> MousePickConfig(
             mouseButtonCode = node.hotkeyCode,
             mouseButtonLabel = node.hotkeyLabel,
@@ -633,6 +716,24 @@ fun KeyNode.withControlConfig(config: ControlConfig): KeyNode {
             switchedSensitivityY = config.switchedSensitivityY.coerceIn(1, 1000),
             switchMouseDisplay = config.hidePointerInViewMode,
             mouseDisplayPosition = config.mouseDisplayPosition,
+            configJson = encoded
+        )
+        is FireViewConfig -> copy(
+            hotkeyCode = config.hotkeyCode,
+            hotkeyLabel = config.hotkeyLabel,
+            xRatio = config.xRatio.coerceIn(0.03f, 0.97f),
+            yRatio = config.yRatio.coerceIn(0.05f, 0.95f),
+            sensitivityX = config.sensitivityX.coerceIn(1, 1000),
+            sensitivityY = config.sensitivityY.coerceIn(1, 1000),
+            smoothAimCurve = config.smoothAimCurve,
+            customViewFrame = config.customDragBounds,
+            viewFrameLeft = config.boundsLeft.coerceIn(0.02f, 0.85f),
+            viewFrameTop = config.boundsTop.coerceIn(0.02f, 0.80f),
+            viewFrameRight = config.boundsRight.coerceIn(0.15f, 0.98f),
+            viewFrameBottom = config.boundsBottom.coerceIn(0.15f, 0.98f),
+            touchType = TouchBehaviorType.PRESS,
+            pressDelayMs = config.pressDelayMs.coerceIn(0, 500),
+            releaseDelayMs = config.releaseDelayMs.coerceIn(0, 500),
             configJson = encoded
         )
         is TapConfig -> copy(

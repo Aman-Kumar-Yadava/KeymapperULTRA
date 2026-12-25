@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import android.hardware.display.DisplayManager
 import android.util.DisplayMetrics
+import android.util.Log
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Display
@@ -77,6 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -143,6 +145,7 @@ class KeymapOverlayService : Service() {
     private var customCursorLayer: FrameLayout? = null
     private var customCursorParams: WindowManager.LayoutParams? = null
     private var customCursorView: CustomCursorOverlayView? = null
+    private var cursorIsAddedToWm: Boolean = false
     private var cursorIsTopmost: Boolean = false
     private var crosshairView: View? = null
     private var editOverlayView: FrameLayout? = null
@@ -161,7 +164,7 @@ class KeymapOverlayService : Service() {
     private var customCursorStyle: CustomCursorStyle = CustomCursorStyle.ARROW
     private var customCursorSizeDp: Float = 28f
     private var customCursorColorHex: String = "#38BDF8"
-    private var preventDuplicateCursors: Boolean = true
+    private var preventDuplicateCursors: Boolean = false
     private var customCursorSpeed: Float = 1.0f
     private var customCursorStartXRatio: Float = 0.5f
     private var customCursorStartYRatio: Float = 0.5f
@@ -173,6 +176,7 @@ class KeymapOverlayService : Service() {
     private var isTargetAppVisible: Boolean = false
     private var launchGraceUntilMs: Long = 0L
     private var foregroundWatcherJob: Job? = null
+    private var cursorPrefsJob: Job? = null
     private var consecutiveNullFgChecks: Int = 0
     private var screenReceiverRegistered: Boolean = false
     private var workingNodes: MutableList<KeyNode> = mutableListOf()
@@ -268,6 +272,7 @@ class KeymapOverlayService : Service() {
         syncInputBridge()
         if (isTargetAppVisible && !isEditMode) {
             showHudOverlay()
+            updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
         }
     }
 
@@ -454,7 +459,46 @@ class KeymapOverlayService : Service() {
                 bringCustomCursorToFront()
                 applyMouseMode(currentMouseMode)
             }
+            observeCursorPreferencesLive()
             startForegroundWatcher()
+        }
+    }
+
+    private fun observeCursorPreferencesLive() {
+        cursorPrefsJob?.cancel()
+        cursorPrefsJob = serviceScope.launch {
+            app.container.settingsStore.preferencesFlow
+                .drop(1)
+                .collect { prefs ->
+                    val changed = customCursorEnabled != prefs.customCursorEnabled ||
+                        customCursorStyle != prefs.customCursorStyle ||
+                        customCursorSizeDp != prefs.customCursorSizeDp ||
+                        customCursorColorHex != prefs.customCursorColorHex ||
+                        preventDuplicateCursors != prefs.preventDuplicateCursors ||
+                        customCursorSpeed != prefs.customCursorSpeed ||
+                        customCursorStartXRatio != prefs.customCursorStartXRatio ||
+                        customCursorStartYRatio != prefs.customCursorStartYRatio
+                    if (!changed) return@collect
+
+                    customCursorEnabled = prefs.customCursorEnabled
+                    customCursorStyle = prefs.customCursorStyle
+                    customCursorSizeDp = prefs.customCursorSizeDp
+                    customCursorColorHex = prefs.customCursorColorHex
+                    preventDuplicateCursors = prefs.preventDuplicateCursors
+                    customCursorSpeed = prefs.customCursorSpeed
+                    customCursorStartXRatio = prefs.customCursorStartXRatio
+                    customCursorStartYRatio = prefs.customCursorStartYRatio
+
+                    customCursorView?.configure(customCursorStyle, customCursorSizeDp, customCursorColorHex)
+                    app.container.inputBridge.updateCursorPreferences(
+                        customCursorEnabled = customCursorEnabled,
+                        preventDuplicateCursors = preventDuplicateCursors,
+                        cursorSpeed = customCursorSpeed,
+                        startXRatio = customCursorStartXRatio,
+                        startYRatio = customCursorStartYRatio
+                    )
+                    updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
+                }
         }
     }
 
@@ -564,10 +608,7 @@ class KeymapOverlayService : Service() {
         hudOverlayView = null
         removeViewSafe(rippleOverlayView)
         rippleOverlayView = null
-        removeViewSafe(customCursorLayer)
-        customCursorLayer = null
-        customCursorParams = null
-        customCursorView = null
+        removeCursorWindowSafe()
         cursorIsTopmost = false
         removeViewSafe(crosshairView)
         crosshairView = null
@@ -673,26 +714,61 @@ class KeymapOverlayService : Service() {
         bringCustomCursorToFront()
     }
 
+    private fun removeCursorWindowSafe() {
+        val layer = customCursorLayer
+        if (layer != null && cursorIsAddedToWm) {
+            runCatching {
+                if (layer.isAttachedToWindow) {
+                    windowManager.removeViewImmediate(layer)
+                } else {
+                    windowManager.removeView(layer)
+                }
+            }.onFailure { err ->
+                Log.w("KeymapOverlayService", "Failed removing custom cursor overlay: ${err.message}")
+            }
+        }
+        customCursorLayer = null
+        customCursorParams = null
+        customCursorView = null
+        cursorIsAddedToWm = false
+        cursorIsTopmost = false
+    }
+
+    private fun shouldCursorSnapshotBeVisible(snap: CursorSnapshot): Boolean =
+        isTargetAppVisible &&
+            !isEditMode &&
+            currentMouseMode != MouseControlMode.VIEW_LOCKED &&
+            snap.shouldShowCustomCursor
+
     private fun ensureCustomCursorOverlay() {
-        if (customCursorLayer != null) {
-            bringCustomCursorToFront()
+        if (customCursorLayer != null && cursorIsAddedToWm) {
+            if (!cursorIsTopmost) {
+                bringCustomCursorToFront()
+            }
             return
         }
+        removeCursorWindowSafe()
+
+        val snap = app.container.inputBridge.customCursorEngine.snapshot()
+        val visibleNow = shouldCursorSnapshotBeVisible(snap)
+
         val container = FrameLayout(this).also {
             applyNullPointerIcon(it)
-            it.setLayerType(View.LAYER_TYPE_NONE, null)
+            it.clipChildren = false
+            it.clipToPadding = false
+            it.visibility = if (visibleNow) View.VISIBLE else View.GONE
         }
         val cursor = CustomCursorOverlayView(this).apply {
             configure(customCursorStyle, customCursorSizeDp, customCursorColorHex)
             applyNullPointerIcon(this)
-            visibility = View.GONE
+            moveTo(snap.xPx, snap.yPx, visibleNow)
         }
+        val dim = cursor.desiredDimensionPx()
         container.addView(
             cursor,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT
-            )
+            FrameLayout.LayoutParams(dim, dim).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
         )
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -705,50 +781,65 @@ class KeymapOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT
         ).apply {
+            title = "KeyForgeCursor"
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+            alpha = 1f
             // Request the display's maximum refresh rate (e.g. 120Hz / 144Hz) while the custom cursor window is active.
             preferredRefreshRate = maxSupportedRefreshRate()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        customCursorLayer = container
-        customCursorParams = params
-        customCursorView = cursor
-        runCatching {
+        val added = runCatching {
             windowManager.addView(container, params)
+            true
+        }.onFailure { err ->
+            Log.w("KeymapOverlayService", "Failed to add custom cursor overlay: ${err.message}")
+        }.getOrDefault(false)
+        if (added) {
+            customCursorLayer = container
+            customCursorParams = params
+            customCursorView = cursor
+            cursorIsAddedToWm = true
             cursorIsTopmost = true
+            Log.i(
+                "KeymapOverlayService",
+                "Custom cursor overlay added (visible=$visibleNow, pos=${snap.xPx.toInt()}x${snap.yPx.toInt()}, dupSuppressed=${snap.duplicateSuppressed})"
+            )
         }
-        updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
     }
 
     /**
      * Android WindowManager stacks sibling TYPE_APPLICATION_OVERLAY windows strictly in addView()
      * order. Whenever any other KeyForge window (HUD buttons, ripples, floating bubble, control
-     * center / quick menu, or edit overlay) is added, re-stack the cursor window LAST so the
-     * custom cursor always floats on top of every single KeyForge element.
+     * center / quick menu, or edit overlay) is added, remove the old cursor window and attach a
+     * fresh one LAST so it always floats on top without stale ViewRootImpl/RenderNode state or
+     * double-add IllegalStateException before onAttachedToWindow() completes.
      */
     private fun bringCustomCursorToFront() {
-        val layer = customCursorLayer ?: return
-        val params = customCursorParams ?: return
-        if (cursorIsTopmost) return
-        runCatching { windowManager.removeViewImmediate(layer) }
-        runCatching {
-            windowManager.addView(layer, params)
-            cursorIsTopmost = true
-        }
+        if (!isTargetAppVisible) return
+        if (cursorIsAddedToWm && cursorIsTopmost && customCursorLayer != null) return
+        removeCursorWindowSafe()
+        ensureCustomCursorOverlay()
     }
 
     private fun updateCustomCursorView(snap: CursorSnapshot) {
-        if (customCursorView == null && isTargetAppVisible && !isEditMode && currentMouseMode != MouseControlMode.VIEW_LOCKED) {
+        val visible = shouldCursorSnapshotBeVisible(snap)
+        if (visible && (!cursorIsAddedToWm || customCursorView == null)) {
             ensureCustomCursorOverlay()
+            return
         }
         val view = customCursorView ?: return
-        val visible = isTargetAppVisible &&
-            !isEditMode &&
-            currentMouseMode != MouseControlMode.VIEW_LOCKED &&
-            snap.shouldShowCustomCursor
+        val layer = customCursorLayer ?: return
         if (visible && !cursorIsTopmost) {
             bringCustomCursorToFront()
+            return
+        }
+        val desiredLayerVis = if (visible) View.VISIBLE else View.GONE
+        if (layer.visibility != desiredLayerVis) {
+            layer.visibility = desiredLayerVis
         }
         view.moveTo(snap.xPx, snap.yPx, visible)
     }
@@ -994,7 +1085,13 @@ class KeymapOverlayService : Service() {
             val msTag = if (diag.mouseConnected) "MS✓" else "MS–"
             val warnLine = diag.grabWarning?.let { "\n⚠ $it" }.orEmpty()
             val errLine = diag.lastError?.takeIf { it.isNotBlank() }?.let { "\n! $it" }.orEmpty()
-            val cursorLine = "\nOS Cursor: ${if (diag.systemCursorState.isHiddenConfirmed) "Hidden" else "Visible/Blocked"} • Custom: ${if (diag.customCursorVisible) "ON" else "OFF"}"
+            val cursorSnap = app.container.inputBridge.customCursorEngine.snapshot()
+            val customLabel = when {
+                diag.customCursorVisible -> "ON"
+                cursorSnap.duplicateSuppressed -> "Hidden (dup guard)"
+                else -> "OFF"
+            }
+            val cursorLine = "\nOS Cursor: ${if (diag.systemCursorState.isHiddenConfirmed) "Hidden" else "Visible/Blocked"} • Custom: $customLabel"
             text = "$fgState • ${diag.backendName} • $kbTag $msTag\nSlots:${diag.activeSlots} In:${diag.eventsCaptured} Out:${diag.injectionsSent} Drop:${diag.synDroppedCount}$cursorLine$warnLine$errLine"
         }
         panel.addView(statusTv)
@@ -1029,6 +1126,30 @@ class KeymapOverlayService : Service() {
         }
         addMenuBtn(modeLabel, "#FF0E7490") {
             app.container.inputBridge.toggleMouseMode(bypassDebounce = true)
+        }
+        val snapNow = app.container.inputBridge.customCursorEngine.snapshot()
+        val cursorToggleLabel = when {
+            !customCursorEnabled -> "Show Custom Cursor: OFF → ON"
+            snapNow.duplicateSuppressed -> "Force Show Custom Cursor"
+            else -> "Custom Cursor: ON → Hide"
+        }
+        addMenuBtn(cursorToggleLabel) {
+            val nextEnabled = !customCursorEnabled || snapNow.duplicateSuppressed
+            val nextPreventDup = if (snapNow.duplicateSuppressed) false else preventDuplicateCursors
+            customCursorEnabled = nextEnabled
+            preventDuplicateCursors = nextPreventDup
+            serviceScope.launch {
+                app.container.settingsStore.setCustomCursorEnabled(nextEnabled)
+                app.container.settingsStore.setPreventDuplicateCursors(nextPreventDup)
+            }
+            app.container.inputBridge.updateCursorPreferences(
+                customCursorEnabled = nextEnabled,
+                preventDuplicateCursors = nextPreventDup,
+                cursorSpeed = customCursorSpeed,
+                startXRatio = customCursorStartXRatio,
+                startYRatio = customCursorStartYRatio
+            )
+            updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
         }
         addMenuBtn("Reset Aim Anchor / Release Pointers") {
             app.container.inputBridge.safeReleaseAllPointers()
@@ -1700,8 +1821,10 @@ class KeymapOverlayService : Service() {
 
     private fun createKeyNodeView(node: KeyNode, interactive: Boolean): View {
         val isViewNode = node.componentType == ComponentType.FPS_VIEW
+        val isFireViewNode = node.componentType == ComponentType.FIRE_VIEW
         val strokeHex = when {
             isViewNode -> "#FF38BDF8"
+            isFireViewNode -> "#FFF59E0B"
             node.colorTag == NodeColorTag.CYAN -> "#FF38BDF8"
             node.colorTag == NodeColorTag.INDIGO -> "#FF7B88FF"
             node.colorTag == NodeColorTag.MAGENTA -> "#FFD946EF"
@@ -1710,6 +1833,7 @@ class KeymapOverlayService : Service() {
         }
         val fillHex = when {
             isViewNode -> "#CC3743B5"
+            isFireViewNode -> "#CCF59E0B"
             node.colorTag == NodeColorTag.MAGENTA -> "#B3A21CAF"
             else -> "#A6161D42"
         }
@@ -1719,17 +1843,19 @@ class KeymapOverlayService : Service() {
             val main = when (node.componentType) {
                 ComponentType.JOYSTICK -> "WASD"
                 ComponentType.FPS_VIEW -> if (node.xRatio < 0.52f) "VIEW\n→R" else "VIEW"
+                ComponentType.FIRE_VIEW -> "FIRE\nVIEW"
                 else -> node.hotkeyLabel.ifBlank { node.label }
             }
             text = main + suffix
             setTextColor(Color.WHITE)
-            typeface = if (isViewNode || node.componentType == ComponentType.JOYSTICK) {
+            typeface = if (isViewNode || isFireViewNode || node.componentType == ComponentType.JOYSTICK) {
                 Typeface.DEFAULT_BOLD
             } else {
                 Typeface.DEFAULT
             }
             textSize = when (node.componentType) {
                 ComponentType.FPS_VIEW -> if (node.xRatio < 0.52f) 10f else 11.5f
+                ComponentType.FIRE_VIEW -> 9.5f
                 ComponentType.JOYSTICK -> 10.5f
                 else -> 9.5f
             }
@@ -1738,8 +1864,8 @@ class KeymapOverlayService : Service() {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor(fillHex))
                 setStroke(
-                    dp(if (interactive || isViewNode) 2f else 1.5f),
-                    Color.parseColor(if (isViewNode && interactive) "#FFFFFFFF" else strokeHex)
+                    dp(if (interactive || isViewNode || isFireViewNode) 2f else 1.5f),
+                    Color.parseColor(if ((isViewNode || isFireViewNode) && interactive) "#FFFFFFFF" else strokeHex)
                 )
             }
         }
@@ -1773,6 +1899,8 @@ class KeymapOverlayService : Service() {
         }
         foregroundWatcherJob?.cancel()
         foregroundWatcherJob = null
+        cursorPrefsJob?.cancel()
+        cursorPrefsJob = null
         isTargetAppVisible = false
         _isRunning.value = false
         _activeGameName.value = ""

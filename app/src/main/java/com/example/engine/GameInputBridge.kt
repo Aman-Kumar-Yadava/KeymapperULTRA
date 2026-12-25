@@ -7,6 +7,7 @@ import com.example.data.model.ActiveEngineState
 import com.example.data.model.AimScopeConfig
 import com.example.data.model.AimScopeMode
 import com.example.data.model.ComponentType
+import com.example.data.model.FireViewConfig
 import com.example.data.model.FpsViewConfig
 import com.example.data.model.HoldBehavior
 import com.example.data.model.HoldConfig
@@ -131,7 +132,7 @@ class GameInputBridge(
     @Volatile
     private var customCursorEnabledPref: Boolean = true
     @Volatile
-    private var preventDuplicateCursorsPref: Boolean = true
+    private var preventDuplicateCursorsPref: Boolean = false
     @Volatile
     private var customCursorSpeedPref: Float = 1.0f
     @Volatile
@@ -146,6 +147,14 @@ class GameInputBridge(
     private val viewDispatchInFlight = AtomicBoolean(false)
     @Volatile
     private var viewHoldKeyActive: Boolean = false
+    @Volatile
+    private var fireViewActive: Boolean = false
+    @Volatile
+    private var fireViewTriggerCode: Int = 0
+    @Volatile
+    private var fireViewTriggerLabel: String = ""
+    @Volatile
+    private var fireViewOwnerNode: KeyNode? = null
 
     init {
         dispatcher.setInjectionAllowed(false)
@@ -315,6 +324,7 @@ class GameInputBridge(
             scopeToggleLatched = false
             viewPressDelaySatisfied = false
             viewHoldKeyActive = false
+            clearFireViewStateLocked()
             viewMoveSeq.incrementAndGet()
             viewIdleJob?.cancel()
             viewTrailingFlushJob?.cancel()
@@ -335,6 +345,7 @@ class GameInputBridge(
             viewIdleJob?.cancel()
             viewTrailingFlushJob?.cancel()
             viewHoldKeyActive = false
+            clearFireViewStateLocked()
             viewMoveSeq.incrementAndGet()
             keyboardState.clearAll()
             dispatcher.stopAll()
@@ -370,6 +381,10 @@ class GameInputBridge(
         }
         val viewCfgDisc = activeViewConfig()
         val viewBindCodeDisc = viewCfgDisc?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        val fireViewCodeDisc = fireViewTriggerCode
+        if (fireViewActive && (device.isMouse || (fireViewCodeDisc != 0 && allReleased.contains(fireViewCodeDisc)))) {
+            deactivateFireView(resumeView = false)
+        }
         if (device.isMouse || (viewBindCodeDisc != 0 && viewBindCodeDisc != KeyLabelMapper.CODE_MOUSE_MOVE && allReleased.contains(viewBindCodeDisc))) {
             viewHoldKeyActive = false
             viewMoveSeq.incrementAndGet()
@@ -410,6 +425,7 @@ class GameInputBridge(
         scopeToggleLatched = false
         viewPressDelaySatisfied = false
         viewHoldKeyActive = false
+        clearFireViewStateLocked()
         viewMoveSeq.incrementAndGet()
         viewIdleJob?.cancel()
         viewTrailingFlushJob?.cancel()
@@ -447,11 +463,14 @@ class GameInputBridge(
 
     private fun applyModeTransition(res: ModeTransitionResult) {
         if (res.clearPendingDeltas) {
+            clearFireViewStateLocked()
             viewAimEngine.clearPendingDeltas()
             viewPressDelaySatisfied = false
         }
         if (res.releaseViewPointer) {
             viewIdleJob?.cancel()
+            clearFireViewStateLocked()
+            dispatcher.releaseFireView()
             dispatcher.releaseViewPointer()
         }
         if (res.resetViewAnchor) {
@@ -783,6 +802,7 @@ class GameInputBridge(
         scopeToggleLatched = false
         viewPressDelaySatisfied = false
         viewHoldKeyActive = false
+        clearFireViewStateLocked()
         viewMoveSeq.incrementAndGet()
         captureJob?.cancel()
         captureJob = null
@@ -971,6 +991,7 @@ class GameInputBridge(
      * copied into inputBindingCode/inputBindingLabel.
      */
     private fun isViewAimTriggeredNow(): Boolean {
+        if (fireViewActive) return true
         if (!mouseModeMachine.isViewAimActive) return false
         val cfg = activeViewConfig() ?: return true
         val bindCode = cfg.inputBindingCode
@@ -1000,10 +1021,17 @@ class GameInputBridge(
             viewIdleJob?.cancel()
             viewTrailingFlushJob?.cancel()
             viewAimEngine.clearPendingDeltas()
-            commandScope.launch {
-                dispatcher.releaseViewPointer()
-            }
+            val keepFiring = fireViewActive
             viewAimEngine.resetAnchor()
+            commandScope.launch {
+                if (keepFiring && isGameInForeground) {
+                    val (fx, fy) = viewAimEngine.defaultAnchor()
+                    dispatcher.switchViewToFireView(fx, fy)
+                } else {
+                    dispatcher.releaseFireView()
+                    dispatcher.releaseViewPointer()
+                }
+            }
             updateDiagnostics {
                 it.copy(
                     synDroppedCount = it.synDroppedCount + 1,
@@ -1052,6 +1080,105 @@ class GameInputBridge(
 
     private fun activeJoystickNode(): KeyNode? = activeMovementNode()
 
+    private fun findFireViewNodeForKey(keyCode: Int, label: String): KeyNode? =
+        nodes.firstOrNull { node ->
+            if (!node.enabled || node.componentType != ComponentType.FIRE_VIEW) return@firstOrNull false
+            val cfg = node.resolveControlConfig() as? FireViewConfig
+            val targetCode = cfg?.hotkeyCode ?: node.hotkeyCode
+            val targetLabel = cfg?.hotkeyLabel ?: node.hotkeyLabel
+            (targetCode != 0 && targetCode == keyCode) ||
+                (targetLabel.isNotBlank() && targetLabel.equals(label, ignoreCase = true))
+        }
+
+    private fun clearFireViewStateLocked() {
+        fireViewActive = false
+        fireViewTriggerCode = 0
+        fireViewTriggerLabel = ""
+        fireViewOwnerNode = null
+        viewAimEngine.endFireViewHandoff()
+    }
+
+    private fun activateFireView(node: KeyNode, triggerCode: Int, triggerLabel: String) {
+        val cfg = (node.resolveControlConfig() as? FireViewConfig)
+            ?: FireViewConfig(
+                hotkeyCode = triggerCode,
+                hotkeyLabel = triggerLabel,
+                xRatio = node.xRatio,
+                yRatio = node.yRatio
+            )
+        // Cancel any pending View idle-release timer WITHOUT clearing deltas or smoothing velocity.
+        viewIdleJob?.cancel()
+        viewTrailingFlushJob?.cancel()
+        viewMoveSeq.incrementAndGet()
+
+        fireViewActive = true
+        fireViewTriggerCode = triggerCode
+        fireViewTriggerLabel = triggerLabel
+        fireViewOwnerNode = node
+
+        val (fireX, fireY) = viewAimEngine.beginFireViewHandoff(
+            fireXRatio = cfg.xRatio,
+            fireYRatio = cfg.yRatio,
+            useViewSensitivity = cfg.useViewSensitivity,
+            sensitivityX = cfg.sensitivityX,
+            sensitivityY = cfg.sensitivityY,
+            invertX = cfg.invertX,
+            invertY = cfg.invertY,
+            cameraSpeed = cfg.cameraSpeed,
+            smoothAimCurve = cfg.smoothAimCurve,
+            keepFiringAtEdge = cfg.keepFiringAtEdge,
+            customDragBounds = cfg.customDragBounds,
+            boundsLeft = cfg.boundsLeft,
+            boundsTop = cfg.boundsTop,
+            boundsRight = cfg.boundsRight,
+            boundsBottom = cfg.boundsBottom
+        )
+        if (node.resetJoystick) {
+            dispatcher.resetJoystick()
+        }
+        recordEvent("FIRE_VIEW DOWN ($triggerLabel)")
+
+        runAfterDelay(cfg.pressDelayMs.toLong()) {
+            if (!isGameInForeground || !fireViewActive) return@runAfterDelay
+            if (dispatcher.switchViewToFireView(fireX, fireY) { recordInjection() }) {
+                if (viewAimEngine.hasPendingDelta()) {
+                    flushMouseLookIfReady()
+                }
+            }
+        }
+    }
+
+    private fun deactivateFireView(resumeView: Boolean) {
+        if (!fireViewActive) return
+        val prevCfg = fireViewOwnerNode?.resolveControlConfig() as? FireViewConfig
+        val prevLabel = fireViewTriggerLabel
+        fireViewActive = false
+        fireViewTriggerCode = 0
+        fireViewTriggerLabel = ""
+        fireViewOwnerNode = null
+
+        viewIdleJob?.cancel()
+        viewMoveSeq.incrementAndGet()
+
+        // Restore the FPS View anchor WITHOUT dropping accumulated mouse deltas or smoothing momentum.
+        viewAimEngine.endFireViewHandoff()
+        if (!resumeView) {
+            viewAimEngine.clearPendingDeltas()
+            viewAimEngine.resetAnchor()
+        }
+        recordEvent("FIRE_VIEW UP ($prevLabel)")
+
+        val releaseDelay = if (resumeView) (prevCfg?.releaseDelayMs ?: 0).toLong() else 0L
+        runAfterDelay(releaseDelay) {
+            if (!fireViewActive) {
+                dispatcher.releaseFireView()
+                if (resumeView && isGameInForeground && isViewAimTriggeredNow() && viewAimEngine.hasPendingDelta()) {
+                    flushMouseLookIfReady()
+                }
+            }
+        }
+    }
+
     private fun ownerKeyForNode(idx: Int, node: KeyNode): String =
         if (node.id != 0L) "node_${node.id}" else "idx_$idx"
 
@@ -1074,9 +1201,9 @@ class GameInputBridge(
             return
         }
 
-        // Reset View Anchor hotkey
+        // Reset View Anchor hotkey (ignored while actively firing with Fire + View)
         val resetViewLabel = viewNode?.resetViewHotkey?.takeIf { it.isNotBlank() }
-        if (resetViewLabel != null && resetViewLabel.equals(pressedLabel, ignoreCase = true)) {
+        if (!fireViewActive && resetViewLabel != null && resetViewLabel.equals(pressedLabel, ignoreCase = true)) {
             viewIdleJob?.cancel()
             dispatcher.releaseViewPointer()
             viewAimEngine.resetAnchor()
@@ -1139,9 +1266,27 @@ class GameInputBridge(
             return
         }
 
+        // Fire + View dual-action button: holds fire at its placed position AND smoothly takes over
+        // camera control on Slot 1 while pausing the separate VIEW pointer.
+        val allowFireViewTrigger = mouseModeMachine.mode == MouseControlMode.VIEW_LOCKED ||
+            keyCode != KeyLabelMapper.CODE_MOUSE_LEFT
+        if (allowFireViewTrigger) {
+            val fireViewNode = findFireViewNodeForKey(keyCode, pressedLabel)
+            if (fireViewNode != null) {
+                activateFireView(fireViewNode, keyCode, pressedLabel)
+                updateDiagnostics {
+                    it.copy(activeSlots = dispatcher.activeSlotCount(), heldKeyCount = keyboardState.heldCount())
+                }
+                return
+            }
+        }
+
         nodes.forEachIndexed { idx, node ->
             if (!node.enabled) return@forEachIndexed
-            if (node.componentType == ComponentType.JOYSTICK || node.componentType == ComponentType.FPS_VIEW) {
+            if (node.componentType == ComponentType.JOYSTICK ||
+                node.componentType == ComponentType.FPS_VIEW ||
+                node.componentType == ComponentType.FIRE_VIEW
+            ) {
                 return@forEachIndexed
             }
             val labelMatches = node.hotkeyLabel.equals(pressedLabel, ignoreCase = true)
@@ -1304,6 +1449,18 @@ class GameInputBridge(
             return
         }
 
+        val wasFireViewTrigger = fireViewActive && (
+            (fireViewTriggerCode != 0 && keyCode == fireViewTriggerCode) ||
+                (fireViewTriggerLabel.isNotBlank() && fireViewTriggerLabel.equals(upLabel, ignoreCase = true))
+            )
+        if (wasFireViewTrigger) {
+            deactivateFireView(resumeView = isGameInForeground && mouseModeMachine.isViewAimActive)
+            updateDiagnostics {
+                it.copy(activeSlots = dispatcher.activeSlotCount(), heldKeyCount = keyboardState.heldCount())
+            }
+            return
+        }
+
         if (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT) {
             val snap = customCursorEngine.snapshot()
             commandScope.launch {
@@ -1420,6 +1577,7 @@ class GameInputBridge(
         val stepToSend: ViewStepResult
         val viewNode: KeyNode?
         val seq: Long
+        val useFireView: Boolean
         synchronized(lookFlushLock) {
             if (!isGameInForeground || !isViewAimTriggeredNow()) return
             val now = clockMs()
@@ -1442,6 +1600,7 @@ class GameInputBridge(
             viewTrailingFlushJob?.cancel()
             viewTrailingFlushJob = null
 
+            useFireView = fireViewActive
             viewNode = activeViewNode()
             val step = viewAimEngine.consumeStep(
                 sensitivitySwitched = isScopeSwitched,
@@ -1463,13 +1622,27 @@ class GameInputBridge(
         commandScope.launch {
             try {
                 if (!isGameInForeground) return@launch
-                dispatcher.updateViewDelta(
-                    anchorX = stepToSend.anchorX,
-                    anchorY = stepToSend.anchorY,
-                    endX = stepToSend.endX,
-                    endY = stepToSend.endY,
-                    needsReanchor = stepToSend.needsReanchor
-                ) { recordInjection() }
+                if (useFireView) {
+                    // Guard against stale queued fire-drag steps firing after release.
+                    if (!fireViewActive) return@launch
+                    dispatcher.updateFireViewDelta(
+                        anchorX = stepToSend.anchorX,
+                        anchorY = stepToSend.anchorY,
+                        endX = stepToSend.endX,
+                        endY = stepToSend.endY,
+                        needsReanchor = stepToSend.needsReanchor
+                    ) { recordInjection() }
+                } else {
+                    // Guard against stale queued view steps interrupting an active Fire + View hold.
+                    if (fireViewActive) return@launch
+                    dispatcher.updateViewDelta(
+                        anchorX = stepToSend.anchorX,
+                        anchorY = stepToSend.anchorY,
+                        endX = stepToSend.endX,
+                        endY = stepToSend.endY,
+                        needsReanchor = stepToSend.needsReanchor
+                    ) { recordInjection() }
+                }
             } finally {
                 viewDispatchInFlight.set(false)
                 if (isGameInForeground && isViewAimTriggeredNow() && viewAimEngine.hasPendingDelta()) {
@@ -1479,14 +1652,15 @@ class GameInputBridge(
         }
 
         viewIdleJob?.cancel()
-        if (viewNode?.onlyReleaseAtEdge != true) {
+        // Never idle-lift the firing finger while Fire + View trigger is held down.
+        if (!useFireView && viewNode?.onlyReleaseAtEdge != true) {
             val releaseDelay = ((viewNode?.releaseDelayMs ?: 0) + 750).coerceIn(180, 1500).toLong()
             viewIdleJob = scope.launch {
                 delay(releaseDelay)
                 commandScope.launch {
                     // Only release Slot 1 if no newer mouse movement arrived while waiting;
-                    // NEVER touch Slot 0 (WASD).
-                    if (viewMoveSeq.get() == seq) {
+                    // NEVER touch Slot 0 (WASD) or an active Fire + View hold.
+                    if (viewMoveSeq.get() == seq && !fireViewActive) {
                         dispatcher.releaseViewPointer()
                         viewAimEngine.resetAnchor()
                         viewPressDelaySatisfied = false

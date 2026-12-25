@@ -229,6 +229,27 @@ fun KeymapEditorScreen(
                         )
                     )
                 }
+                if (n.componentType == ComponentType.FIRE_VIEW && n.customViewFrame) {
+                    val left = n.viewFrameLeft * size.width
+                    val top = n.viewFrameTop * size.height
+                    val right = n.viewFrameRight * size.width
+                    val bottom = n.viewFrameBottom * size.height
+                    val fireColor = colorForNodeTag(NodeColorTag.AMBER)
+                    drawRect(
+                        color = fireColor.copy(alpha = 0.10f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(10f), (bottom - top).coerceAtLeast(10f))
+                    )
+                    drawRect(
+                        color = fireColor.copy(alpha = 0.80f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(10f), (bottom - top).coerceAtLeast(10f)),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 2.5f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        )
+                    )
+                }
             }
         }
 
@@ -605,6 +626,7 @@ private fun OverlayNodeBadge(
         isRippling -> KfEmeraldConnected.copy(alpha = 0.65f)
         node.colorTag == NodeColorTag.MAGENTA -> KfMagentaDeep.copy(alpha = 0.72f)
         node.componentType == ComponentType.FPS_VIEW -> KfIndigoPrimary.copy(alpha = 0.68f)
+        node.componentType == ComponentType.FIRE_VIEW -> colorForNodeTag(NodeColorTag.AMBER).copy(alpha = 0.38f)
         else -> KfMidnight.copy(alpha = 0.68f)
     }
 
@@ -645,6 +667,28 @@ private fun OverlayNodeBadge(
                         text = if (routedToRight) "→ R Aim" else node.hotkeyLabel.ifBlank { node.switchMouseHotkey.ifBlank { "Mouse-Move" } },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (routedToRight) KfCyanAccent else KfTextPrimary.copy(alpha = 0.9f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            ComponentType.FIRE_VIEW -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 3.dp)
+                ) {
+                    Text(
+                        text = "FIRE\nVIEW",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2
+                    )
+                    Text(
+                        text = node.hotkeyLabel.ifBlank { "Mouse-L" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

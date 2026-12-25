@@ -324,11 +324,24 @@ class ControlConfigsAndCursorTest {
     }
 
     @Test
-    fun viewAimEngineReversesDirectionCrisplyAndDefaultsPreventDuplicateCursors() {
-        assertTrue(
-            "AppPreferences must prevent duplicate cursors by default",
+    fun viewAimEngineReversesDirectionCrisplyAndCustomCursorShowsByDefault() {
+        assertFalse(
+            "AppPreferences must default preventDuplicateCursors to false so KeyForge's native cursor renders immediately",
             com.example.data.model.AppPreferences().preventDuplicateCursors
         )
+        val defaultEngine = CustomCursorEngine()
+        defaultEngine.configure(
+            screenWidth = 2400,
+            screenHeight = 1080,
+            customCursorEnabled = true,
+            preventDuplicateCursors = com.example.data.model.AppPreferences().preventDuplicateCursors,
+            cursorSpeed = 1.0f,
+            customStartXRatio = 0.5f,
+            customStartYRatio = 0.5f
+        )
+        val snap = defaultEngine.updateSystemCursorState(SystemCursorState.HIDE_BLOCKED, "Blocked by ROM")
+        assertTrue("Native custom cursor must stay visible by default even if OS hide is blocked", snap.shouldShowCustomCursor)
+        assertFalse(snap.duplicateSuppressed)
 
         val engine = ViewAimEngine()
         engine.configureFromConfig(
@@ -350,5 +363,145 @@ class ControlConfigsAndCursorTest {
         engine.accumulateDelta(-4f, 0f)
         val left = engine.consumeStep(false, nowMs = 108L)!!
         assertTrue("Reversing aim direction must immediately move negative X", left.endX < left.anchorX)
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun customCursorOverlayViewMeasuresPositionsAndDrawsSafely() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val view = com.example.ui.custom.CustomCursorOverlayView(context)
+        view.layoutParams = android.widget.FrameLayout.LayoutParams(1, 1)
+        view.configure(
+            style = com.example.data.model.CustomCursorStyle.ARROW,
+            sizeDp = 32f,
+            colorHex = "#0038BDF8" // zero-alpha hex must be coerced opaque
+        )
+        val dim = view.desiredDimensionPx()
+        assertTrue("Cursor dimension must be >= 24px (got $dim)", dim >= 24)
+        assertEquals(dim, view.layoutParams.width)
+        assertEquals(dim, view.layoutParams.height)
+
+        view.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(dim, android.view.View.MeasureSpec.AT_MOST),
+            android.view.View.MeasureSpec.makeMeasureSpec(dim, android.view.View.MeasureSpec.AT_MOST)
+        )
+        assertEquals(dim, view.measuredWidth)
+        assertEquals(dim, view.measuredHeight)
+        view.layout(0, 0, dim, dim)
+
+        view.moveTo(640f, 360f, visible = true)
+        assertEquals(android.view.View.VISIBLE, view.visibility)
+        assertEquals(1f, view.alpha, 0.001f)
+        assertEquals(640f - view.hotspotX(), view.translationX, 0.01f)
+        assertEquals(360f - view.hotspotY(), view.translationY, 0.01f)
+
+        // NaN inputs must clamp safely instead of pushing cursor off-screen
+        view.moveTo(Float.NaN, Float.POSITIVE_INFINITY, visible = true)
+        assertTrue(view.translationX.isFinite())
+        assertTrue(view.translationY.isFinite())
+
+        // Draw every cursor style into a bitmap and confirm pixels were actually rendered
+        val bmp = android.graphics.Bitmap.createBitmap(dim, dim, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        com.example.data.model.CustomCursorStyle.entries.forEach { style ->
+            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+            view.configure(style, 32f, "#38BDF8")
+            view.draw(canvas)
+            var nonTransparent = 0
+            for (y in 0 until dim) {
+                for (x in 0 until dim) {
+                    if (android.graphics.Color.alpha(bmp.getPixel(x, y)) > 0) {
+                        nonTransparent++
+                    }
+                }
+            }
+            assertTrue("Cursor style $style must draw visible pixels (got $nonTransparent)", nonTransparent > 10)
+        }
+        bmp.recycle()
+
+        view.moveTo(640f, 360f, visible = false)
+        assertEquals(android.view.View.GONE, view.visibility)
+    }
+
+    @Test
+    fun fireViewConfigRoundTripsJsonAndPreservesDeltaAcrossHandoff() {
+        val node = KeyNode(
+            id = 42L,
+            componentType = ComponentType.FIRE_VIEW,
+            label = "Fire + View",
+            hotkeyCode = -1,
+            hotkeyLabel = "Mouse-L",
+            xRatio = 0.16f,
+            yRatio = 0.44f
+        )
+        val initial = node.resolveControlConfig() as com.example.data.model.FireViewConfig
+        assertEquals(ControlSettingsKind.FIRE_VIEW, initial.kind)
+        assertTrue(initial.useViewSensitivity)
+        assertTrue(initial.keepFiringAtEdge)
+
+        val custom = initial.copy(
+            useViewSensitivity = false,
+            sensitivityX = 180,
+            sensitivityY = 95,
+            invertX = true,
+            invertY = false,
+            cameraSpeed = 1.25f,
+            smoothAimCurve = false,
+            keepFiringAtEdge = true,
+            customDragBounds = true,
+            boundsLeft = 0.05f,
+            boundsTop = 0.10f,
+            boundsRight = 0.90f,
+            boundsBottom = 0.88f,
+            pressDelayMs = 10,
+            releaseDelayMs = 15
+        )
+        val roundTripped = node.withControlConfig(custom).resolveControlConfig() as com.example.data.model.FireViewConfig
+        assertEquals(custom, roundTripped)
+
+        // Verify ViewAimEngine preserves pending delta across beginFireViewHandoff -> endFireViewHandoff
+        val engine = ViewAimEngine()
+        engine.configureFromConfig(2400, 1080, FpsViewConfig(sensitivityX = 100, sensitivityY = 100, smoothAimCurve = false))
+        engine.accumulateDelta(12f, 4f)
+        val (fx, fy) = engine.beginFireViewHandoff(
+            fireXRatio = 0.16f,
+            fireYRatio = 0.44f,
+            useViewSensitivity = true,
+            sensitivityX = 200,
+            sensitivityY = 200,
+            invertX = false,
+            invertY = false,
+            cameraSpeed = 1.0f,
+            smoothAimCurve = false,
+            keepFiringAtEdge = true,
+            customDragBounds = false,
+            boundsLeft = 0.08f,
+            boundsTop = 0.08f,
+            boundsRight = 0.96f,
+            boundsBottom = 0.94f
+        )
+        assertEquals(0.16f * 2400f, fx, 0.5f)
+        assertEquals(0.44f * 1080f, fy, 0.5f)
+        assertTrue(engine.isFireViewHandoffActive())
+        assertTrue("Pending delta must survive handoff into Fire + View", engine.hasPendingDelta())
+
+        val stepFire = engine.consumeStep(false)!!
+        assertEquals(fx, stepFire.anchorX, 0.5f)
+        assertEquals(fy, stepFire.anchorY, 0.5f)
+        assertTrue("Positive X delta must drag fire finger right", stepFire.endX > fx)
+
+        // Edge push while keepFiringAtEdge=true must clamp without lifting (needsReanchor == false)
+        engine.accumulateDelta(5000f, 0f)
+        val edgeStep = engine.consumeStep(false)!!
+        assertTrue(edgeStep.clampedAtEdge)
+        assertFalse("keepFiringAtEdge must prevent lifting finger at edge", edgeStep.needsReanchor)
+
+        // Queue delta right before release and confirm it survives endFireViewHandoff
+        engine.accumulateDelta(10f, 0f)
+        engine.endFireViewHandoff()
+        assertFalse(engine.isFireViewHandoffActive())
+        assertTrue("Pending delta must survive release back to VIEW", engine.hasPendingDelta())
+        val stepView = engine.consumeStep(false)!!
+        assertTrue("After release, anchor must restore to right-side VIEW zone", stepView.anchorX >= 0.52f * 2400f)
     }
 }

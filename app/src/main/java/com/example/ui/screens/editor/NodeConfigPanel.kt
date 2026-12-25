@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AimScopeConfig
 import com.example.data.model.ComponentType
+import com.example.data.model.FireViewConfig
 import com.example.data.model.FpsViewConfig
 import com.example.data.model.HoldConfig
 import com.example.data.model.InputBridgeDiagnostics
@@ -149,6 +150,12 @@ fun NodeConfigPanel(
                 is FpsViewConfig -> FpsViewSettingsPanel(
                     config = config,
                     diagnostics = diagnostics,
+                    onChange = { next -> onUpdate { it.withControlConfig(next) } },
+                    onRequestCapture = { captureTarget = it },
+                    onShowHelp = { t, m -> helpMessage = t to m }
+                )
+                is FireViewConfig -> FireViewSettingsPanel(
+                    config = config,
                     onChange = { next -> onUpdate { it.withControlConfig(next) } },
                     onRequestCapture = { captureTarget = it },
                     onShowHelp = { t, m -> helpMessage = t to m }
@@ -337,6 +344,7 @@ fun NodeConfigPanel(
                 "switchMouse" -> "Set View Activation Hotkey"
                 "resetView" -> "Set Reset View Hotkey"
                 "switchSens" -> "Set Switch Sensitivity Hotkey"
+                "fireViewTrigger" -> "Capture Trigger for Fire + View"
                 else -> "Assign Key / Mouse (${node.label})"
             },
             onPicked = { code, label ->
@@ -356,6 +364,7 @@ fun NodeConfigPanel(
                             "switchSens" -> current.withControlConfig(curCfg.copy(switchSensitivityHotkey = label))
                             else -> current
                         }
+                        is FireViewConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
                         is TapConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
                         is HoldConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
                         is RepeatedTapConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))

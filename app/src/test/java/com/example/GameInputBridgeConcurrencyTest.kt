@@ -624,4 +624,164 @@ class GameInputBridgeConcurrencyTest {
         val moveX = moveCmd!!.split(' ')[2].toFloat()
         assertTrue("Negative REL_X must move camera touch left of anchor (got $moveX)", moveX < 0.74f * 2400f)
     }
+
+    @Test
+    fun fireViewSeamlessHandoffFromViewAndBackWhileWasdHeld() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val fireViewNode = KeyNode(
+            id = 3L,
+            componentType = ComponentType.FIRE_VIEW,
+            label = "Fire + View",
+            hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+            hotkeyLabel = "Mouse-L",
+            xRatio = 0.16f,
+            yRatio = 0.44f
+        ).withControlConfig(
+            com.example.data.model.FireViewConfig(
+                hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+                hotkeyLabel = "Mouse-L",
+                xRatio = 0.16f,
+                yRatio = 0.44f,
+                useViewSensitivity = true,
+                keepFiringAtEdge = true
+            )
+        )
+        bridge.updateMapping(
+            listOf(
+                KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+                KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.74f, yRatio = 0.48f),
+                fireViewNode
+            ),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // 1) Hold W on keyboard + steer camera on OWNER_VIEW
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W DOWN")
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        // 2) Press Mouse-L (Fire + View) -> OWNER_VIEW must release and OWNER_FIRE_VIEW must press at (384, 475)
+        nowMs = 135L
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNull("VIEW must stop while Fire + View is held", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        val fireSlot = dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW)
+        assertNotNull("Fire + View must hold Slot 1 while pressed", fireSlot)
+        assertEquals(PointerSlotAllocator.SLOT_VIEW, fireSlot!!.slot)
+        assertNotNull("WASD Slot 0 must remain active during Fire + View", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+
+        // Verify fire finger landed at the placed Fire + View button position
+        val fireDown = sink.commands.last { it.startsWith("D ${PointerSlotAllocator.SLOT_VIEW} ") }
+        val fx = fireDown.split(' ')[2].toFloat()
+        val fy = fireDown.split(' ')[3].toFloat()
+        assertEquals(0.16f * 2400f, fx, 1.5f)
+        assertEquals(0.44f * 1080f, fy, 1.5f)
+
+        // 3) Move mouse while holding fire -> drags OWNER_FIRE_VIEW smoothly from (fx, fy)
+        val cmdCountBeforeDrag = sink.commands.size
+        nowMs = 150L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000018")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        val dragCmds = sink.commands.subList(cmdCountBeforeDrag, sink.commands.size)
+        assertTrue("Expected drag move on Slot 1 during Fire + View", dragCmds.any { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") })
+        assertFalse("Fire + View must not lift during normal drag", dragCmds.any { it.startsWith("U ${PointerSlotAllocator.SLOT_VIEW} ") })
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // 4) Large flick past edge with keepFiringAtEdge=true must NOT lift the firing finger
+        val cmdCountBeforeEdge = sink.commands.size
+        nowMs = 165L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000900")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        val edgeCmds = sink.commands.subList(cmdCountBeforeEdge, sink.commands.size)
+        assertFalse("keepFiringAtEdge must prevent lifting Slot 1", edgeCmds.any { it.startsWith("U ${PointerSlotAllocator.SLOT_VIEW} ") })
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        // 5) Hold fire with NO mouse movement past normal idle timeout (1200ms) -> must NOT idle-lift
+        testDispatcher.scheduler.advanceTimeBy(1200L)
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull("Fire + View must stay held down even when mouse is stationary", dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        // 6) Release Mouse-L -> OWNER_FIRE_VIEW lifts, next mouse move smoothly resumes OWNER_VIEW, WASD stays held
+        nowMs = 1400L
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        testDispatcher.scheduler.runCurrent()
+        assertNull("OWNER_FIRE_VIEW must release on Mouse-L UP", dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+        assertFalse(bridge.viewAimEngine.isFireViewHandoffActive())
+
+        nowMs = 1416L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000018")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull("OWNER_VIEW must resume seamlessly after releasing Fire + View", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNotNull("WASD Slot 0 must remain held throughout full cycle", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+    }
+
+    @Test
+    fun fireViewAppliesIndependentSensitivityAndCleansUpOnForegroundExit() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val fireViewNode = KeyNode(
+            id = 4L,
+            componentType = ComponentType.FIRE_VIEW,
+            label = "Fire + View",
+            hotkeyCode = KeyEvent.KEYCODE_F,
+            hotkeyLabel = "F",
+            xRatio = 0.84f,
+            yRatio = 0.70f
+        ).withControlConfig(
+            com.example.data.model.FireViewConfig(
+                hotkeyCode = KeyEvent.KEYCODE_F,
+                hotkeyLabel = "F",
+                xRatio = 0.84f,
+                yRatio = 0.70f,
+                useViewSensitivity = false,
+                sensitivityX = 160,
+                sensitivityY = 120,
+                invertX = true,
+                smoothAimCurve = false
+            )
+        )
+        bridge.updateMapping(listOf(fireViewNode), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.CURSOR_VISIBLE)
+
+        // Keyboard trigger F works cleanly and applies inverted X drag
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_F DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000010")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        val moveCmd = sink.commands.last { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
+        val moveX = moveCmd.split(' ')[2].toFloat()
+        assertTrue("invertX=true must move fire finger left on positive REL_X (got $moveX)", moveX < 0.84f * 2400f)
+
+        // Leaving foreground while holding Fire + View must release pointer and reset handoff state
+        bridge.setGameInForeground(false)
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+        assertFalse(bridge.viewAimEngine.isFireViewHandoffActive())
+    }
 }

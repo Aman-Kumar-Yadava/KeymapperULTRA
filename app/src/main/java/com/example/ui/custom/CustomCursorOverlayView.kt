@@ -40,17 +40,28 @@ class CustomCursorOverlayView(context: Context) : View(context) {
         isClickable = false
         isFocusable = false
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        setLayerType(LAYER_TYPE_HARDWARE, null)
+        setWillNotDraw(false)
     }
+
+    fun desiredDimensionPx(): Int = cursorSizePx.toInt().coerceAtLeast(24)
 
     fun configure(style: CustomCursorStyle, sizeDp: Float, colorHex: String) {
         val density = resources.displayMetrics.density
         cursorStyle = style
         cursorSizePx = sizeDp.coerceIn(18f, 48f) * density
-        accentColor = runCatching { Color.parseColor(colorHex) }
+        val parsed = runCatching { Color.parseColor(colorHex) }
             .getOrDefault(Color.parseColor("#FF38BDF8"))
+        accentColor = parsed or 0xFF000000.toInt()
         fillPaint.color = accentColor
         outlinePaint.strokeWidth = (1.8f * density).coerceAtLeast(2f)
+        val dim = desiredDimensionPx()
+        layoutParams?.let { lp ->
+            if (lp.width != dim || lp.height != dim) {
+                lp.width = dim
+                lp.height = dim
+                layoutParams = lp
+            }
+        }
         requestLayout()
         invalidate()
     }
@@ -66,16 +77,26 @@ class CustomCursorOverlayView(context: Context) : View(context) {
     }
 
     fun moveTo(xPx: Float, yPx: Float, visible: Boolean) {
-        translationX = xPx - hotspotX()
-        translationY = yPx - hotspotY()
+        val safeX = if (xPx.isFinite()) xPx else 0f
+        val safeY = if (yPx.isFinite()) yPx else 0f
+        translationX = safeX - hotspotX()
+        translationY = safeY - hotspotY()
         val desired = if (visible) VISIBLE else GONE
-        if (visibility != desired) {
+        val changed = visibility != desired
+        if (changed) {
             visibility = desired
+        }
+        if (visible) {
+            alpha = 1f
+            if (changed || width == 0 || height == 0) {
+                requestLayout()
+                invalidate()
+            }
         }
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val dim = cursorSizePx.toInt().coerceAtLeast(24)
+        val dim = desiredDimensionPx()
         setMeasuredDimension(dim, dim)
     }
 
@@ -86,6 +107,9 @@ class CustomCursorOverlayView(context: Context) : View(context) {
         val cx = w * 0.5f
         val cy = h * 0.5f
         val pad = outlinePaint.strokeWidth
+        fillPaint.style = Paint.Style.FILL
+        outlinePaint.strokeWidth = (1.8f * resources.displayMetrics.density).coerceAtLeast(2f)
+        outlinePaint.color = Color.parseColor("#E60B0F29")
 
         when (cursorStyle) {
             CustomCursorStyle.ARROW -> {

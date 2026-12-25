@@ -27,6 +27,7 @@ object BattlegroundButtonCatalog {
         BattlegroundButtonTemplate("aim_pick", "Cursor Mode", ButtonCategory.AIM_CAMERA, ComponentType.MOUSE_PICK, KeyEvent.KEYCODE_GRAVE, "~", TouchBehaviorType.HOLD, NodeColorTag.EMERALD, 24f, 0.50f, 0.30f, "Switch between hidden aim & visible cursor"),
 
         // COMBAT
+        BattlegroundButtonTemplate("cmb_fire_view", "Fire + View", ButtonCategory.COMBAT, ComponentType.FIRE_VIEW, KeyLabelMapper.CODE_MOUSE_LEFT, "Mouse-L", TouchBehaviorType.PRESS, NodeColorTag.AMBER, 30f, 0.85f, 0.70f, "Holds fire & drags camera seamlessly (takes over from View)"),
         BattlegroundButtonTemplate("cmb_fire", "Fire", ButtonCategory.COMBAT, ComponentType.TOUCH, KeyLabelMapper.CODE_MOUSE_LEFT, "Mouse-L", TouchBehaviorType.PRESS, NodeColorTag.CYAN, 28f, 0.85f, 0.70f, "Primary shoot trigger"),
         BattlegroundButtonTemplate("cmb_burst", "Rapid Fire", ButtonCategory.COMBAT, ComponentType.TOUCH, KeyLabelMapper.CODE_MOUSE_LEFT, "Mouse-L", TouchBehaviorType.LOOP_TAP, NodeColorTag.MAGENTA, 26f, 0.82f, 0.62f, "Loop Tap fire for DMR / pistols"),
         BattlegroundButtonTemplate("cmb_reload", "Reload", ButtonCategory.COMBAT, ComponentType.TOUCH, KeyEvent.KEYCODE_R, "R", TouchBehaviorType.TAP, NodeColorTag.INDIGO, 22f, 0.80f, 0.24f, "Reload current weapon"),
