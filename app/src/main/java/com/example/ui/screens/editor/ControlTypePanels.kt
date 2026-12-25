@@ -233,6 +233,18 @@ fun FpsViewSettingsPanel(
     ConfigDashedDivider()
     ConfigSectionLabel("Camera Hotkeys & Cursor Mode")
 
+    HotkeyBindRow(
+        "View Input (Move / Key)",
+        config.inputBindingLabel,
+        onModify = { onRequestCapture("viewInput") },
+        onClear = { onChange(config.copy(inputBindingCode = 0, inputBindingLabel = "Unset")) },
+        testTag = "fps_bind_view_input"
+    )
+    Text(
+        text = "Tap Modify and move your mouse or press any key/button to bind View manually.",
+        style = MaterialTheme.typography.bodySmall,
+        color = KfTextPrimary.copy(alpha = 0.72f)
+    )
     HotkeyBindRow("View Activation Hotkey", config.switchMouseHotkey, onModify = { onRequestCapture("switchMouse") }, testTag = "fps_bind_toggle")
     HotkeyBindRow(
         "Reset View Hotkey",

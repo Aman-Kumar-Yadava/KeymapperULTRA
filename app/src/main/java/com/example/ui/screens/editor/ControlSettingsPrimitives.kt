@@ -55,6 +55,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isBackPressed
 import androidx.compose.ui.input.pointer.isForwardPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
@@ -387,7 +388,8 @@ fun HotkeyCaptureDialog(
                                         }
                                     }
                                     PointerEventType.Move -> {
-                                        val pos = event.changes.firstOrNull()?.position
+                                        val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
+                                        val pos = mouseChange?.position
                                         if (pos != null) {
                                             val lx = lastPosX
                                             val ly = lastPosY

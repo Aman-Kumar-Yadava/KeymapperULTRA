@@ -211,14 +211,19 @@ class InputDispatcher(
     companion object {
         const val OWNER_JOYSTICK = "sys_joystick"
         const val OWNER_VIEW = "sys_view"
+        const val OWNER_CURSOR_CLICK = "sys_cursor_click"
         const val OWNER_SWIPE_PREFIX = "swipe_"
         const val OWNER_MACRO_PREFIX = "macro_"
     }
 
     val slotAllocator = PointerSlotAllocator()
+    private val dispatchLock = Any()
     private val activeLoopJobs = ConcurrentHashMap<String, Job>()
     private val activeMacroJobs = ConcurrentHashMap<String, Job>()
     private val activeTapJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var isInjectionAllowed: Boolean = true
 
     @Volatile
     private var lastErrorMessage: String? = null
@@ -291,9 +296,24 @@ class InputDispatcher(
 
     @Synchronized
     fun stopServer() {
+        isInjectionAllowed = false
         stopAll()
         sink.stop()
     }
+
+    /**
+     * Hard safety gate toggled by GameInputBridge whenever the target game leaves the foreground,
+     * the screen turns off, or the device locks. Setting false immediately cancels all running
+     * loops/macros/taps and releases every active virtual finger.
+     */
+    fun setInjectionAllowed(allowed: Boolean) {
+        isInjectionAllowed = allowed
+        if (!allowed) {
+            stopAll()
+        }
+    }
+
+    fun isInjectionCurrentlyAllowed(): Boolean = isInjectionAllowed
 
     fun activeSlotCount(): Int = slotAllocator.activeCount()
 
@@ -302,7 +322,8 @@ class InputDispatcher(
         scopeType: PointerScope,
         x: Float,
         y: Float
-    ): Boolean {
+    ): Boolean = synchronized(dispatchLock) {
+        if (!isInjectionAllowed) return false
         val ptr = slotAllocator.acquire(ownerKey, scopeType, x, y) ?: run {
             lastErrorMessage = "All 10 multitouch slots occupied."
             onErrorListener?.invoke(lastErrorMessage!!)
@@ -317,12 +338,12 @@ class InputDispatcher(
         return ok
     }
 
-    fun pointerMove(ownerKey: String, x: Float, y: Float): Boolean {
+    fun pointerMove(ownerKey: String, x: Float, y: Float): Boolean = synchronized(dispatchLock) {
         val ptr = slotAllocator.update(ownerKey, x, y) ?: return false
         return sendRaw("M ${ptr.slot} ${x.toInt()} ${y.toInt()}")
     }
 
-    fun pointerUp(ownerKey: String, x: Float? = null, y: Float? = null): Boolean {
+    fun pointerUp(ownerKey: String, x: Float? = null, y: Float? = null): Boolean = synchronized(dispatchLock) {
         val ptr = slotAllocator.release(ownerKey) ?: return true
         val ux = (x ?: ptr.x).toInt()
         val uy = (y ?: ptr.y).toInt()
@@ -330,7 +351,7 @@ class InputDispatcher(
         return sendRaw("U ${ptr.slot} $ux $uy")
     }
 
-    fun releaseScope(scopeType: PointerScope) {
+    fun releaseScope(scopeType: PointerScope) = synchronized(dispatchLock) {
         val released = slotAllocator.releaseByScope(scopeType)
         released.forEach { ptr ->
             emitRipple(ptr.slot, ptr.x, ptr.y, false)
@@ -338,7 +359,7 @@ class InputDispatcher(
         }
     }
 
-    fun releaseAllPointers() {
+    fun releaseAllPointers() = synchronized(dispatchLock) {
         val released = slotAllocator.releaseAll()
         if (sink.isReady) {
             released.forEach { ptr ->
@@ -350,7 +371,7 @@ class InputDispatcher(
     }
 
     fun dispatchTap(ownerKey: String, xPx: Int, yPx: Int, holdMs: Long = 28L): Boolean {
-        if (!sink.isReady) return false
+        if (!sink.isReady || !isInjectionAllowed) return false
         activeTapJobs.remove(ownerKey)?.cancel()
         val downOk = pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())
         if (downOk) {
@@ -377,7 +398,7 @@ class InputDispatcher(
         y2: Int,
         durationMs: Int
     ): Boolean {
-        if (!sink.isReady) return false
+        if (!sink.isReady || !isInjectionAllowed) return false
         val fullKey = "$OWNER_SWIPE_PREFIX$ownerKey"
         activeMacroJobs.remove(fullKey)?.cancel()
         val dur = durationMs.coerceIn(16, 2000)
@@ -385,9 +406,10 @@ class InputDispatcher(
         val stepDelay = (dur / steps).toLong().coerceAtLeast(4L)
         activeMacroJobs[fullKey] = scope.launch {
             try {
+                if (!isInjectionAllowed) return@launch
                 pointerDown(fullKey, PointerScope.SWIPE_MACRO, x1.toFloat(), y1.toFloat())
                 for (i in 1..steps) {
-                    if (!isActive) break
+                    if (!isActive || !isInjectionAllowed) break
                     val t = i.toFloat() / steps.toFloat()
                     val mx = x1 + (x2 - x1) * t
                     val my = y1 + (y2 - y1) * t
@@ -416,20 +438,21 @@ class InputDispatcher(
         active: Boolean,
         onInjection: () -> Unit = {}
     ): Boolean {
-        if (!active) {
-            val ok = pointerUp(OWNER_JOYSTICK)
-            if (ok) onInjection()
-            return ok
-        }
-        if (!sink.isReady) return false
-        val existing = slotAllocator.get(OWNER_JOYSTICK)
-        val ok = if (existing == null) {
-            // Engage at joystick center first, then slide to edge vector immediately.
-            val dOk = pointerDown(OWNER_JOYSTICK, PointerScope.JOYSTICK, cx, cy)
-            val mOk = if (dOk) pointerMove(OWNER_JOYSTICK, tx, ty) else false
-            dOk && mOk
-        } else {
-            pointerMove(OWNER_JOYSTICK, tx, ty)
+        val ok = synchronized(dispatchLock) {
+            if (!active) {
+                pointerUp(OWNER_JOYSTICK)
+            } else {
+                if (!sink.isReady || !isInjectionAllowed) return@synchronized false
+                val existing = slotAllocator.get(OWNER_JOYSTICK)
+                if (existing == null) {
+                    // Engage at joystick center first, then slide to edge vector immediately.
+                    val dOk = pointerDown(OWNER_JOYSTICK, PointerScope.JOYSTICK, cx, cy)
+                    val mOk = if (dOk) pointerMove(OWNER_JOYSTICK, tx, ty) else false
+                    dOk && mOk
+                } else {
+                    pointerMove(OWNER_JOYSTICK, tx, ty)
+                }
+            }
         }
         if (ok) onInjection()
         return ok
@@ -441,6 +464,7 @@ class InputDispatcher(
 
     /**
      * Ordered FPS View camera pointer update using dedicated Slot 1.
+     * Fully atomic under dispatchLock so Slot 0 (WASD) is never interrupted or reordered.
      */
     fun updateViewDelta(
         anchorX: Float,
@@ -450,19 +474,21 @@ class InputDispatcher(
         needsReanchor: Boolean,
         onInjection: () -> Unit = {}
     ): Boolean {
-        if (!sink.isReady) return false
-        val existing = slotAllocator.get(OWNER_VIEW)
-        val ok = if (existing == null) {
-            val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
-            val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
-            dOk && mOk
-        } else if (needsReanchor) {
-            pointerUp(OWNER_VIEW)
-            val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
-            val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
-            dOk && mOk
-        } else {
-            pointerMove(OWNER_VIEW, endX, endY)
+        val ok = synchronized(dispatchLock) {
+            if (!sink.isReady || !isInjectionAllowed) return@synchronized false
+            val existing = slotAllocator.get(OWNER_VIEW)
+            if (existing == null) {
+                val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
+                val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
+                dOk && mOk
+            } else if (needsReanchor) {
+                pointerUp(OWNER_VIEW)
+                val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
+                val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
+                dOk && mOk
+            } else {
+                pointerMove(OWNER_VIEW, endX, endY)
+            }
         }
         if (ok) onInjection()
         return ok
@@ -486,18 +512,21 @@ class InputDispatcher(
         onInjection: () -> Unit = {}
     ) {
         stopLoopTap(ownerKey)
-        if (!sink.isReady) return
+        if (!sink.isReady || !isInjectionAllowed) return
         val safeInterval = intervalMs.coerceIn(20, 2000).toLong()
         val safeTapLen = tapDurationMs.coerceIn(10, 500).toLong()
         val startTime = System.currentTimeMillis()
         activeLoopJobs[ownerKey] = scope.launch {
             try {
-                while (isActive) {
+                while (isActive && isInjectionAllowed) {
                     if (maxDurationMs > 0 && System.currentTimeMillis() - startTime >= maxDurationMs) {
                         break
                     }
+                    if (!isInjectionAllowed) break
                     if (pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
                         onInjection()
+                    } else if (!isInjectionAllowed) {
+                        break
                     }
                     try {
                         delay(safeTapLen)
@@ -506,6 +535,7 @@ class InputDispatcher(
                             pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
                         }
                     }
+                    if (!isInjectionAllowed) break
                     delay((safeInterval - safeTapLen).coerceAtLeast(10L))
                 }
             } finally {
@@ -545,7 +575,7 @@ class InputDispatcher(
         screenHeight: Int,
         onInjection: () -> Unit = {}
     ): Boolean {
-        if (!sink.isReady) return false
+        if (!sink.isReady || !isInjectionAllowed) return false
         val steps = parseMacroSteps(stepsJson)
         if (steps.isEmpty()) return false
         val fullKey = "$OWNER_MACRO_PREFIX$ownerKey"
@@ -553,7 +583,7 @@ class InputDispatcher(
         activeMacroJobs[fullKey] = scope.launch {
             try {
                 for (step in steps) {
-                    if (!isActive) break
+                    if (!isActive || !isInjectionAllowed) break
                     when (step.type.uppercase()) {
                         "DELAY" -> delay(step.durationMs.toLong().coerceIn(5L, 5000L))
                         "SWIPE" -> {
@@ -564,9 +594,10 @@ class InputDispatcher(
                             val dur = step.durationMs.coerceIn(16, 2000)
                             val segs = (dur / 10).coerceIn(2, 20)
                             val segDelay = (dur / segs).toLong().coerceAtLeast(4L)
+                            if (!isInjectionAllowed) break
                             if (pointerDown(fullKey, PointerScope.SWIPE_MACRO, sx, sy)) onInjection()
                             for (i in 1..segs) {
-                                if (!isActive) break
+                                if (!isActive || !isInjectionAllowed) break
                                 val t = i.toFloat() / segs.toFloat()
                                 pointerMove(fullKey, sx + (ex - sx) * t, sy + (ey - sy) * t)
                                 delay(segDelay)

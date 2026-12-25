@@ -172,6 +172,10 @@ class KeyboardStateManager {
         heldKeys.contains(keyCode)
     }
 
+    fun hasKeysForDevice(deviceId: String): Boolean = synchronized(lock) {
+        !keysByDevice[deviceId].isNullOrEmpty()
+    }
+
     fun heldCount(): Int = synchronized(lock) { heldKeys.size }
 
     fun heldSnapshot(): Set<Int> = synchronized(lock) { heldKeys.toSet() }

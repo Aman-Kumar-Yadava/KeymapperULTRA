@@ -12,6 +12,7 @@ import com.example.data.model.AppPreferences
 import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.CustomCursorStyle
 import com.example.data.model.EnginePreference
+import com.example.data.model.FpsViewConfig
 import com.example.data.model.GameEntry
 import com.example.data.model.InputBridgeDiagnostics
 import com.example.data.model.InputDeviceInfo
@@ -20,6 +21,8 @@ import com.example.data.model.KeyNode
 import com.example.data.model.KeymapProfile
 import com.example.data.model.PresetTemplate
 import com.example.data.model.SystemStatusSnapshot
+import com.example.data.model.resolveControlConfig
+import com.example.data.model.withControlConfig
 import com.example.engine.DeviceRegistry
 import com.example.engine.GameInputBridge
 import com.example.engine.PrivilegeManager
@@ -345,7 +348,14 @@ class MainViewModel(
     }
 
     fun bindCapturedHotkey(index: Int, code: Int, label: String) {
-        updateNode(index) { it.copy(hotkeyCode = code, hotkeyLabel = label) }
+        updateNode(index) { node ->
+            when (val cfg = node.resolveControlConfig()) {
+                is FpsViewConfig -> node.withControlConfig(
+                    cfg.copy(inputBindingCode = code, inputBindingLabel = label)
+                )
+                else -> node.copy(hotkeyCode = code, hotkeyLabel = label)
+            }
+        }
         _editorState.value = _editorState.value.copy(pendingCaptureNodeIndex = null)
         _statusBannerMessage.value = "Bound \"$label\" to control."
     }
@@ -528,7 +538,10 @@ class MainViewModel(
     }
 
     fun setHideMousePointerInViewMode(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setHideMousePointerInViewMode(enabled) }
+        viewModelScope.launch {
+            settingsStore.setHideMousePointerInViewMode(enabled)
+            inputBridge.setHidePointerInViewMode(enabled)
+        }
     }
 
     fun setMouseModeToggleHotkey(code: Int, label: String) {

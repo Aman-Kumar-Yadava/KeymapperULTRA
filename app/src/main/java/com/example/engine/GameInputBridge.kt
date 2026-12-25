@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -120,8 +122,13 @@ class GameInputBridge(
     private var customCursorStartYRatioPref: Float = 0.5f
     @Volatile
     private var activeMovementConfig: MovementConfig? = null
+    private val mouseDevicePaths = ConcurrentHashMap.newKeySet<String>()
+    private val viewMoveSeq = AtomicLong(0L)
+    @Volatile
+    private var viewHoldKeyActive: Boolean = false
 
     init {
+        dispatcher.setInjectionAllowed(false)
         dispatcher.setErrorListener { errMsg ->
             updateDiagnostics {
                 it.copy(
@@ -235,6 +242,14 @@ class GameInputBridge(
             customStartXRatio = customCursorStartXRatioPref,
             customStartYRatio = customCursorStartYRatioPref
         )
+        syncSystemCursorVisibility()
+        refreshGrabDiagnostics()
+        emitCursorSnapshot()
+    }
+
+    fun setHidePointerInViewMode(enabled: Boolean) {
+        hidePointerInViewMode = enabled
+        syncSystemCursorVisibility()
         refreshGrabDiagnostics()
         emitCursorSnapshot()
     }
@@ -264,12 +279,16 @@ class GameInputBridge(
     fun setGameInForeground(inForeground: Boolean) {
         val prev = isGameInForeground
         isGameInForeground = inForeground
+        // Flip the hard safety gate FIRST so no queued coroutine or active loop can fire another tap.
+        dispatcher.setInjectionAllowed(inForeground)
         if (!inForeground && prev) {
             keyboardState.clearAll()
             viewAimEngine.clearPendingDeltas()
             isScopeSwitched = false
             scopeToggleLatched = false
             viewPressDelaySatisfied = false
+            viewHoldKeyActive = false
+            viewMoveSeq.incrementAndGet()
             viewIdleJob?.cancel()
             dispatcher.stopAll()
             viewAimEngine.resetAnchor()
@@ -282,6 +301,13 @@ class GameInputBridge(
                     lastRawEvent = "Paused — outside selected game"
                 )
             }
+        } else if (!inForeground) {
+            // Even on repeated false calls (e.g., screen off while already transitioning), ensure all loops are stopped.
+            viewIdleJob?.cancel()
+            viewHoldKeyActive = false
+            viewMoveSeq.incrementAndGet()
+            keyboardState.clearAll()
+            dispatcher.stopAll()
         } else if (inForeground && !prev) {
             viewAimEngine.resetAnchor()
             syncSystemCursorVisibility()
@@ -309,9 +335,16 @@ class GameInputBridge(
         if (device.isKeyboard) {
             applyJoystickVector(finalVec)
         }
-        if (device.isMouse) {
+        val viewCfgDisc = activeViewConfig()
+        val viewBindCodeDisc = viewCfgDisc?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        if (device.isMouse || (viewBindCodeDisc != 0 && viewBindCodeDisc != KeyLabelMapper.CODE_MOUSE_MOVE && allReleased.contains(viewBindCodeDisc))) {
+            viewHoldKeyActive = false
+            viewMoveSeq.incrementAndGet()
+            viewIdleJob?.cancel()
             viewAimEngine.clearPendingDeltas()
-            dispatcher.releaseViewPointer()
+            commandScope.launch {
+                dispatcher.releaseViewPointer()
+            }
             viewPressDelaySatisfied = false
         }
         updateDiagnostics {
@@ -324,6 +357,9 @@ class GameInputBridge(
     }
 
     fun onDeviceConnected(device: InputDeviceInfo) {
+        if (device.isMouse && isGameInForeground) {
+            syncSystemCursorVisibility()
+        }
         updateDiagnostics {
             it.copy(
                 keyboardConnected = it.keyboardConnected || device.isKeyboard,
@@ -339,6 +375,8 @@ class GameInputBridge(
         isScopeSwitched = false
         scopeToggleLatched = false
         viewPressDelaySatisfied = false
+        viewHoldKeyActive = false
+        viewMoveSeq.incrementAndGet()
         viewIdleJob?.cancel()
         dispatcher.stopAll()
         viewAimEngine.resetAnchor()
@@ -402,8 +440,15 @@ class GameInputBridge(
 
     private fun refreshGrabDiagnostics(transition: ModeTransitionResult? = null) {
         val mode = mouseModeMachine.mode
+        val osCursorHidden = customCursorEngine.snapshot().systemCursorState.isHiddenConfirmed
         val grabStatus = if (mode == MouseControlMode.VIEW_LOCKED) {
-            privilegeManager.evaluatePointerGrabStatus(hidePointerInViewMode)
+            if (!hidePointerInViewMode) {
+                PointerGrabStatus.DISABLED_BY_USER
+            } else if (osCursorHidden) {
+                PointerGrabStatus.ACTIVE_ROOT_GRAB
+            } else {
+                privilegeManager.evaluatePointerGrabStatus(hidePointerInViewMode)
+            }
         } else {
             PointerGrabStatus.IDLE
         }
@@ -531,6 +576,7 @@ class GameInputBridge(
 
     fun stopCapture() {
         stopCaptureInternal(keepForeground = false)
+        dispatcher.setInjectionAllowed(false)
         dispatcher.setSystemCursorHidden(false)
         dispatcher.stopServer()
         updateDiagnostics {
@@ -544,7 +590,10 @@ class GameInputBridge(
     }
 
     private fun stopCaptureInternal(keepForeground: Boolean) {
-        if (!keepForeground) isGameInForeground = false
+        if (!keepForeground) {
+            isGameInForeground = false
+            dispatcher.setInjectionAllowed(false)
+        }
         viewIdleJob?.cancel()
         dispatcher.stopAll()
         keyboardState.clearAll()
@@ -552,6 +601,8 @@ class GameInputBridge(
         isScopeSwitched = false
         scopeToggleLatched = false
         viewPressDelaySatisfied = false
+        viewHoldKeyActive = false
+        viewMoveSeq.incrementAndGet()
         captureJob?.cancel()
         captureJob = null
         runCatching { captureProcess?.destroy() }
@@ -571,7 +622,7 @@ class GameInputBridge(
             return
         }
         if (!isGameInForeground) return
-        if (mouseModeMachine.isViewAimActive) {
+        if (isViewAimTriggeredNow()) {
             viewAimEngine.accumulateDelta(dx, dy)
             flushMouseLookIfReady()
         } else {
@@ -653,23 +704,36 @@ class GameInputBridge(
                 if (isDown) handleKeyDown(androidCode, devicePath) else handleKeyUp(androidCode, devicePath)
             }
             "EV_REL" -> {
+                mouseDevicePaths.add(devicePath)
                 if (preferredMousePath != null && devicePath != preferredMousePath) return
                 val raw = runCatching { evVal.toLong(16).toInt() }.getOrNull() ?: return
                 when (evCode) {
                     "REL_X" -> {
-                        if (mouseModeMachine.isViewAimActive) {
+                        if (isViewAimTriggeredNow()) {
                             viewAimEngine.accumulateDelta(raw.toFloat(), 0f)
                         } else {
                             val snap = customCursorEngine.applyDelta(raw.toFloat(), 0f)
                             customCursorListener?.invoke(snap)
+                            if (dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK) != null) {
+                                commandScope.launch {
+                                    if (!isGameInForeground) return@launch
+                                    dispatcher.pointerMove(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
+                                }
+                            }
                         }
                     }
                     "REL_Y" -> {
-                        if (mouseModeMachine.isViewAimActive) {
+                        if (isViewAimTriggeredNow()) {
                             viewAimEngine.accumulateDelta(0f, raw.toFloat())
                         } else {
                             val snap = customCursorEngine.applyDelta(0f, raw.toFloat())
                             customCursorListener?.invoke(snap)
+                            if (dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK) != null) {
+                                commandScope.launch {
+                                    if (!isGameInForeground) return@launch
+                                    dispatcher.pointerMove(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
+                                }
+                            }
                         }
                     }
                     "REL_WHEEL", "REL_WHEEL_HI_RES" -> if (raw != 0) {
@@ -682,7 +746,7 @@ class GameInputBridge(
             }
             "EV_SYN" -> {
                 when (evCode) {
-                    "SYN_DROPPED" -> handleSynDropped()
+                    "SYN_DROPPED" -> handleSynDropped(devicePath)
                     "SYN_REPORT" -> if (viewAimEngine.hasPendingDelta()) {
                         flushMouseLookIfReady()
                     }
@@ -691,18 +755,74 @@ class GameInputBridge(
         }
     }
 
-    private fun handleSynDropped() {
-        val (clearedKeys, zeroVec) = keyboardState.onSynDropped()
+    /**
+     * Checks whether mouse movement should drive FPS View camera right now.
+     * Supports default continuous Mouse-Move in VIEW_LOCKED mode as well as
+     * manually captured button/key bindings (hold that button/key to steer View
+     * while keeping WASD on Slot 0 completely uninterrupted).
+     */
+    private fun isViewAimTriggeredNow(): Boolean {
+        if (!mouseModeMachine.isViewAimActive) return false
+        val cfg = activeViewConfig()
+        val bindCode = cfg?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        return if (bindCode != 0 && bindCode != KeyLabelMapper.CODE_MOUSE_MOVE) {
+            viewHoldKeyActive
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Per-device SYN_DROPPED recovery:
+     *   - If a high-polling mouse overflows its evdev ring buffer, ONLY clear pending mouse
+     *     deltas and re-anchor Slot 1 (VIEW) — NEVER interrupt or release held WASD keys on Slot 0!
+     *   - If a keyboard overflows, release ONLY keys owned by that specific device path.
+     */
+    private fun handleSynDropped(devicePath: String? = null) {
+        val isMouseOnlyDrop = devicePath != null &&
+            (mouseDevicePaths.contains(devicePath) || (preferredMousePath != null && devicePath == preferredMousePath)) &&
+            !keyboardState.hasKeysForDevice(devicePath)
+
+        if (isMouseOnlyDrop) {
+            viewMoveSeq.incrementAndGet()
+            viewIdleJob?.cancel()
+            viewAimEngine.clearPendingDeltas()
+            commandScope.launch {
+                dispatcher.releaseViewPointer()
+            }
+            viewAimEngine.resetAnchor()
+            updateDiagnostics {
+                it.copy(
+                    synDroppedCount = it.synDroppedCount + 1,
+                    activeSlots = dispatcher.activeSlotCount(),
+                    heldKeyCount = keyboardState.heldCount(),
+                    lastRawEvent = "SYN_DROPPED on mouse ($devicePath) — WASD preserved"
+                )
+            }
+            return
+        }
+
+        val (clearedKeys, updatedVec) = if (devicePath != null && keyboardState.hasKeysForDevice(devicePath)) {
+            keyboardState.onDeviceDisconnected(devicePath)
+        } else {
+            keyboardState.onSynDropped()
+        }
         clearedKeys.forEach { releaseMappingsForKeyCode(it) }
-        applyJoystickVector(zeroVec)
-        viewAimEngine.clearPendingDeltas()
-        dispatcher.releaseViewPointer()
-        viewAimEngine.resetAnchor()
+        applyJoystickVector(updatedVec)
+        if (devicePath == null || mouseDevicePaths.contains(devicePath)) {
+            viewMoveSeq.incrementAndGet()
+            viewIdleJob?.cancel()
+            viewAimEngine.clearPendingDeltas()
+            commandScope.launch {
+                dispatcher.releaseViewPointer()
+            }
+            viewAimEngine.resetAnchor()
+        }
         updateDiagnostics {
             it.copy(
-                synDroppedCount = keyboardState.synDroppedCount(),
+                synDroppedCount = it.synDroppedCount + 1,
                 activeSlots = dispatcher.activeSlotCount(),
-                heldKeyCount = 0,
+                heldKeyCount = keyboardState.heldCount(),
                 lastRawEvent = "SYN_DROPPED recovered (${clearedKeys.size} keys reset)"
             )
         }
@@ -764,16 +884,45 @@ class GameInputBridge(
             recordEvent("SENS_SWITCH=${if (isScopeSwitched) "HIGH" else "BASE"}")
         }
 
+        // Manually captured View hold button/key (when user binds View to a key or mouse button)
+        val viewCfg = activeViewConfig()
+        val viewBindCode = viewCfg?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        val viewBindLabel = viewCfg?.inputBindingLabel.orEmpty()
+        if (viewBindCode != 0 && viewBindCode != KeyLabelMapper.CODE_MOUSE_MOVE &&
+            (keyCode == viewBindCode || (viewBindLabel.isNotBlank() && viewBindLabel.equals(pressedLabel, ignoreCase = true)))
+        ) {
+            viewHoldKeyActive = true
+            recordEvent("VIEW_INPUT DOWN ($pressedLabel)")
+        }
+
         // WASD Joystick movement
         if (keyChange.isWasd && activeJoystickNode() != null) {
             applyJoystickVector(keyChange.joystickVector)
             return
         }
 
-        // In visible cursor / mouse pick mode, let left/right mouse clicks act naturally on UI
+        // In visible cursor / mouse pick mode, route left click through KeyForge's custom cursor
+        // whenever our custom cursor is active (especially when the OS cursor is hidden).
         if (mouseModeMachine.mode != MouseControlMode.VIEW_LOCKED &&
             (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT || keyCode == KeyLabelMapper.CODE_MOUSE_RIGHT)
         ) {
+            if (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT) {
+                val snap = customCursorEngine.snapshot()
+                if (snap.shouldShowCustomCursor) {
+                    commandScope.launch {
+                        if (!isGameInForeground) return@launch
+                        if (dispatcher.pointerDown(
+                                InputDispatcher.OWNER_CURSOR_CLICK,
+                                PointerScope.GAME_ACTION,
+                                snap.xPx,
+                                snap.yPx
+                            )
+                        ) {
+                            recordInjection()
+                        }
+                    }
+                }
+            }
             return
         }
 
@@ -826,6 +975,7 @@ class GameInputBridge(
                         }
                         commandScope.launch {
                             if (cfg.pressDelayMs > 0) delay(cfg.pressDelayMs.toLong())
+                            if (!isGameInForeground) return@launch
                             if (dispatcher.pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
                                 recordInjection()
                             }
@@ -848,6 +998,7 @@ class GameInputBridge(
                     if (cfg.tapBehavior != TouchBehaviorType.UP_TRIGGER) {
                         commandScope.launch {
                             if (cfg.pressDelayMs > 0) delay(cfg.pressDelayMs.toLong())
+                            if (!isGameInForeground) return@launch
                             if (dispatcher.dispatchTap(ownerKey, xPx, yPx, holdMs = cfg.releaseDelayMs.toLong())) {
                                 recordInjection()
                             }
@@ -863,6 +1014,7 @@ class GameInputBridge(
                     commandScope.launch {
                         if (shouldPressDown) {
                             if (cfg.pressDelayMs > 0) delay(cfg.pressDelayMs.toLong())
+                            if (!isGameInForeground) return@launch
                             if (dispatcher.pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
                                 recordInjection()
                             }
@@ -873,6 +1025,7 @@ class GameInputBridge(
                     }
                 }
                 is RepeatedTapConfig -> {
+                    if (!isGameInForeground) return@forEachIndexed
                     val maxDur = if (cfg.activationMode == RepeatActivationMode.WHILE_HELD) 0 else cfg.maxDurationMs
                     dispatcher.startLoopTap(
                         ownerKey = ownerKey,
@@ -885,6 +1038,7 @@ class GameInputBridge(
                     )
                 }
                 is com.example.data.model.SwipeConfig -> {
+                    if (!isGameInForeground) return@forEachIndexed
                     val ex = (cfg.endXRatio * screenWidth).toInt()
                     val ey = (cfg.endYRatio * screenHeight).toInt()
                     if (dispatcher.dispatchSwipe(ownerKey, xPx, yPx, ex, ey, cfg.durationMs)) {
@@ -892,6 +1046,7 @@ class GameInputBridge(
                     }
                 }
                 is com.example.data.model.MacroConfig -> {
+                    if (!isGameInForeground) return@forEachIndexed
                     if (dispatcher.executeMacro(ownerKey, cfg.stepsJson, screenWidth, screenHeight) { recordInjection() }) {
                         recordInjection()
                     }
@@ -917,9 +1072,33 @@ class GameInputBridge(
             isScopeSwitched = false
         }
 
+        val viewCfgUp = activeViewConfig()
+        val viewBindCodeUp = viewCfgUp?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        val viewBindLabelUp = viewCfgUp?.inputBindingLabel.orEmpty()
+        if (viewBindCodeUp != 0 && viewBindCodeUp != KeyLabelMapper.CODE_MOUSE_MOVE &&
+            (keyCode == viewBindCodeUp || (viewBindLabelUp.isNotBlank() && viewBindLabelUp.equals(upLabel, ignoreCase = true)))
+        ) {
+            viewHoldKeyActive = false
+            viewMoveSeq.incrementAndGet()
+            viewIdleJob?.cancel()
+            viewAimEngine.clearPendingDeltas()
+            commandScope.launch {
+                dispatcher.releaseViewPointer()
+            }
+            viewAimEngine.resetAnchor()
+            recordEvent("VIEW_INPUT UP ($upLabel)")
+        }
+
         if (keyChange.isWasd && activeJoystickNode() != null) {
             applyJoystickVector(keyChange.joystickVector)
             return
+        }
+
+        if (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT) {
+            val snap = customCursorEngine.snapshot()
+            commandScope.launch {
+                dispatcher.pointerUp(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
+            }
         }
 
         if (!keyChange.accepted) return
@@ -1023,29 +1202,18 @@ class GameInputBridge(
         val ty = (cy + vec.unitY * throwPx).coerceIn(12f, screenHeight - 12f)
 
         commandScope.launch {
+            if (!isGameInForeground) return@launch
             dispatcher.updateJoystickVector(cx, cy, tx, ty, active = true) { recordInjection() }
         }
     }
 
     private fun flushMouseLookIfReady() {
-        if (!isGameInForeground || !mouseModeMachine.isViewAimActive) return
+        if (!isGameInForeground || !isViewAimTriggeredNow()) return
         val now = clockMs()
         val minIntervalMs = if (highPollingMode) 4L else 8L
         if (now - lastLookFlushMs < minIntervalMs) return
 
         val viewNode = activeViewNode()
-        val pressDelay = (viewNode?.pressDelayMs ?: 0).coerceIn(0, 200).toLong()
-        if (!viewPressDelaySatisfied && pressDelay > 0L) {
-            if (viewPressDownAtMs == 0L) {
-                viewPressDownAtMs = now
-                return
-            } else if (now - viewPressDownAtMs < pressDelay) {
-                return
-            } else {
-                viewPressDelaySatisfied = true
-                viewPressDownAtMs = 0L
-            }
-        }
 
         val step = viewAimEngine.consumeStep(
             sensitivitySwitched = isScopeSwitched,
@@ -1053,6 +1221,7 @@ class GameInputBridge(
             overrideSensY = if (isScopeSwitched) activeScopedOverrideY else null
         ) ?: return
         lastLookFlushMs = now
+        val seq = viewMoveSeq.incrementAndGet()
 
         mouseModeMachine.updateLastHiddenCursor(
             step.endX / screenWidth.toFloat(),
@@ -1060,6 +1229,7 @@ class GameInputBridge(
         )
 
         commandScope.launch {
+            if (!isGameInForeground) return@launch
             dispatcher.updateViewDelta(
                 anchorX = step.anchorX,
                 anchorY = step.anchorY,
@@ -1074,9 +1244,15 @@ class GameInputBridge(
             val releaseDelay = ((viewNode?.releaseDelayMs ?: 0) + 420).coerceIn(120, 1200).toLong()
             viewIdleJob = scope.launch {
                 delay(releaseDelay)
-                dispatcher.releaseViewPointer()
-                viewAimEngine.resetAnchor()
-                viewPressDelaySatisfied = false
+                commandScope.launch {
+                    // Only release Slot 1 if no newer mouse movement arrived while waiting;
+                    // NEVER touch Slot 0 (WASD).
+                    if (viewMoveSeq.get() == seq) {
+                        dispatcher.releaseViewPointer()
+                        viewAimEngine.resetAnchor()
+                        viewPressDelaySatisfied = false
+                    }
+                }
             }
         }
     }

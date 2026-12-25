@@ -1,0 +1,353 @@
+package com.example
+
+import android.content.Context
+import android.view.KeyEvent
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.model.ComponentType
+import com.example.data.model.FpsViewConfig
+import com.example.data.model.KeyNode
+import com.example.data.model.MouseControlMode
+import com.example.data.model.withControlConfig
+import com.example.engine.GameInputBridge
+import com.example.engine.InputDispatcher
+import com.example.engine.KeyLabelMapper
+import com.example.engine.PointerSlotAllocator
+import com.example.engine.PrivilegeManager
+import com.example.engine.TouchInjectionSink
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+private class BridgeFakeSink : TouchInjectionSink {
+    val commands = mutableListOf<String>()
+    override var isReady: Boolean = false
+    override var backendLabel: String = "BridgeFakeMultiTouch"
+
+    override fun start(): Boolean {
+        isReady = true
+        return true
+    }
+
+    override fun send(command: String): Boolean {
+        if (!isReady) return false
+        synchronized(commands) { commands.add(command) }
+        return true
+    }
+
+    override fun stop() {
+        isReady = false
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class GameInputBridgeConcurrencyTest {
+
+    private fun createBridge(
+        sink: BridgeFakeSink,
+        scope: TestScope,
+        clockRef: () -> Long
+    ): Pair<GameInputBridge, InputDispatcher> {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val pm = PrivilegeManager(context)
+        val dispatcher = InputDispatcher(
+            privilegeManager = pm,
+            customSink = sink,
+            scope = scope
+        )
+        dispatcher.startServer()
+        val bridge = GameInputBridge(
+            privilegeManager = pm,
+            dispatcher = dispatcher,
+            onMouseModeChanged = {},
+            scope = scope,
+            commandScope = scope,
+            clockMs = clockRef
+        )
+        return bridge to dispatcher
+    }
+
+    @Test
+    fun mouseSynDroppedDoesNotInterruptHeldWasd() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val nodes = listOf(
+            KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+            KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW", xRatio = 0.72f, yRatio = 0.50f)
+        )
+        bridge.updateMapping(nodes, 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Hold W on keyboard device /dev/input/event1
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertTrue(bridge.keyboardState.isHeld(KeyEvent.KEYCODE_W))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+
+        // Move mouse on /dev/input/event2 so bridge classifies it as a mouse device
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000028")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Emit SYN_DROPPED on the mouse device only
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_DROPPED 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        // WASD MUST stay held and Slot 0 MUST remain active!
+        assertTrue("W must remain held after mouse SYN_DROPPED", bridge.keyboardState.isHeld(KeyEvent.KEYCODE_W))
+        assertNotNull("Joystick Slot 0 must remain active after mouse SYN_DROPPED", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertFalse(
+            "Slot 0 must not receive pointer UP on mouse SYN_DROPPED",
+            sink.commands.any { it.startsWith("U ${PointerSlotAllocator.SLOT_JOYSTICK} ") }
+        )
+        // View Slot 1 was cleanly released/re-anchored
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+    }
+
+    @Test
+    fun manualViewButtonBindingActivatesLookOnlyWhileHeldAndPreservesWasd() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val customViewNode = KeyNode(
+            id = 2L,
+            componentType = ComponentType.FPS_VIEW,
+            label = "VIEW",
+            xRatio = 0.72f,
+            yRatio = 0.50f
+        ).withControlConfig(
+            FpsViewConfig(
+                inputBindingCode = KeyLabelMapper.CODE_MOUSE_RIGHT,
+                inputBindingLabel = "Mouse-R",
+                sensitivityX = 80,
+                sensitivityY = 80
+            )
+        )
+        bridge.updateMapping(
+            listOf(
+                KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+                customViewNode
+            ),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Hold W on keyboard
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+
+        // Move mouse WITHOUT holding Mouse-R -> View must NOT activate
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000030")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNull("View must stay inactive until bound Mouse-R is held", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Hold Mouse-R + move mouse -> BOTH Slot 0 (WASD) and Slot 1 (VIEW) active!
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_RIGHT DOWN")
+        nowMs = 140L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000030")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Release Mouse-R -> ONLY Slot 1 releases; WASD Slot 0 remains active
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_RIGHT UP")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNotNull("WASD Slot 0 must remain active after releasing View hold button", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertTrue(bridge.keyboardState.isHeld(KeyEvent.KEYCODE_W))
+    }
+
+    @Test
+    fun manualViewButtonBindingDoesNotHijackCursorMode() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        val customViewNode = KeyNode(
+            id = 2L,
+            componentType = ComponentType.FPS_VIEW,
+            label = "VIEW",
+            xRatio = 0.72f,
+            yRatio = 0.50f
+        ).withControlConfig(
+            FpsViewConfig(
+                inputBindingCode = KeyLabelMapper.CODE_MOUSE_SIDE_1,
+                inputBindingLabel = "Mouse-4"
+            )
+        )
+        bridge.updateMapping(listOf(customViewNode), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.CURSOR_VISIBLE)
+
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_SIDE DOWN")
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000030")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+
+        assertNull("Custom View button must not activate camera look outside VIEW_LOCKED", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+    }
+
+    @Test
+    fun leavingForegroundImmediatelyCancelsActiveLoopTapAndBlocksNewTaps() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { 100L }
+
+        val loopNode = KeyNode(
+            id = 9L,
+            componentType = ComponentType.TOUCH,
+            label = "LoopFire",
+            hotkeyCode = KeyEvent.KEYCODE_F,
+            hotkeyLabel = "F",
+            xRatio = 0.80f,
+            yRatio = 0.70f
+        ).withControlConfig(
+            com.example.data.model.RepeatedTapConfig(
+                hotkeyCode = KeyEvent.KEYCODE_F,
+                hotkeyLabel = "F",
+                xRatio = 0.80f,
+                yRatio = 0.70f,
+                repeatIntervalMs = 40,
+                tapDurationMs = 15,
+                activationMode = com.example.data.model.RepeatActivationMode.FIXED_DURATION,
+                maxDurationMs = 5000
+            )
+        )
+        bridge.updateMapping(listOf(loopNode), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+
+        // Trigger fixed-duration loop tap (would otherwise keep tapping for 5 seconds even after key release!)
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_F DOWN")
+        testDispatcher.scheduler.advanceTimeBy(120)
+        testDispatcher.scheduler.runCurrent()
+        val downsWhileInGame = sink.commands.count { it.startsWith("D ") }
+        assertTrue("Loop tap must fire while game is in foreground", downsWhileInGame >= 2)
+
+        // Device locks / user switches away from game
+        bridge.setGameInForeground(false)
+        assertFalse(dispatcher.isInjectionCurrentlyAllowed())
+
+        // Advance past the rest of the 5-second loop duration and send more key events
+        testDispatcher.scheduler.advanceTimeBy(5000)
+        testDispatcher.scheduler.runCurrent()
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_F DOWN")
+        testDispatcher.scheduler.advanceTimeBy(500)
+        testDispatcher.scheduler.runCurrent()
+
+        val downsAfterLock = sink.commands.count { it.startsWith("D ") }
+        assertEquals("Loop tap MUST stop immediately on lock/background and never tap again", downsWhileInGame, downsAfterLock)
+        assertEquals(0, dispatcher.activeSlotCount())
+    }
+
+    @Test
+    fun customCursorHidesSystemCursorAndRoutesLeftClicksWhenActive() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { 100L }
+
+        bridge.updateCursorPreferences(
+            customCursorEnabled = true,
+            preventDuplicateCursors = true,
+            cursorSpeed = 1.0f,
+            startXRatio = 0.5f,
+            startYRatio = 0.5f
+        )
+        bridge.updateMapping(
+            listOf(KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW")),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+        assertTrue("Entering foreground in custom cursor mode must send PI 0", sink.commands.contains("PI 0"))
+
+        // Simulate daemon confirming OS cursor is hidden
+        bridge.customCursorEngine.updateSystemCursorState(
+            com.example.data.model.SystemCursorState.HIDDEN_PRIVILEGED,
+            "Hidden via setPointerIcon"
+        )
+        assertTrue(bridge.customCursorEngine.snapshot().shouldShowCustomCursor)
+
+        // Move custom cursor and click left mouse button -> injects tap at custom cursor position!
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000032")
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK))
+
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK))
+
+        // Enter FPS View Mode -> custom cursor hides while OS cursor stays hidden
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+        assertFalse(bridge.customCursorEngine.snapshot().shouldShowCustomCursor)
+        assertEquals(
+            com.example.data.model.PointerGrabStatus.ACTIVE_ROOT_GRAB,
+            bridge.diagnostics.value.grabStatus
+        )
+    }
+
+    @Test
+    fun togglingHidePointerInViewModeImmediatelyEmitsDaemonCommand() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        val sink = BridgeFakeSink()
+        val (bridge, _) = createBridge(sink, testScope) { 100L }
+
+        bridge.updateMapping(
+            listOf(KeyNode(id = 2L, componentType = ComponentType.FPS_VIEW, label = "VIEW")),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE,
+            hidePointerInViewMode = true
+        )
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+        sink.commands.clear()
+
+        bridge.setHidePointerInViewMode(false)
+        assertTrue("Disabling hide pointer must send PI 1 immediately", sink.commands.contains("PI 1"))
+        assertEquals(
+            com.example.data.model.PointerGrabStatus.DISABLED_BY_USER,
+            bridge.diagnostics.value.grabStatus
+        )
+
+        sink.commands.clear()
+        bridge.setHidePointerInViewMode(true)
+        assertTrue("Re-enabling hide pointer must send PI 0 immediately", sink.commands.contains("PI 0"))
+    }
+}

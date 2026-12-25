@@ -95,6 +95,8 @@ data class FpsViewConfig(
     val viewFrameBottom: Float = 0.86f,
     val anchorXRatio: Float = 0.72f,
     val anchorYRatio: Float = 0.46f,
+    val inputBindingCode: Int = -8, // KeyLabelMapper.CODE_MOUSE_MOVE
+    val inputBindingLabel: String = "Mouse-Move",
     val switchMouseHotkey: String = "Mouse-M",
     val resetViewHotkey: String = "Return",
     val switchSensitivityHotkey: String = "",
@@ -242,6 +244,8 @@ object ControlConfigCodec {
                 o.put("viewFrameBottom", config.viewFrameBottom.toDouble())
                 o.put("anchorXRatio", config.anchorXRatio.toDouble())
                 o.put("anchorYRatio", config.anchorYRatio.toDouble())
+                o.put("inputBindingCode", config.inputBindingCode)
+                o.put("inputBindingLabel", config.inputBindingLabel)
                 o.put("switchMouseHotkey", config.switchMouseHotkey)
                 o.put("resetViewHotkey", config.resetViewHotkey)
                 o.put("switchSensitivityHotkey", config.switchSensitivityHotkey)
@@ -372,6 +376,11 @@ object ControlConfigCodec {
                     viewFrameBottom = o.optDouble("viewFrameBottom", fallbackNode.viewFrameBottom.toDouble()).toFloat().coerceIn(0.15f, 0.98f),
                     anchorXRatio = o.optDouble("anchorXRatio", fallbackNode.xRatio.toDouble()).toFloat().coerceIn(0.05f, 0.95f),
                     anchorYRatio = o.optDouble("anchorYRatio", fallbackNode.yRatio.toDouble()).toFloat().coerceIn(0.08f, 0.92f),
+                    inputBindingCode = o.optInt("inputBindingCode", if (fallbackNode.hotkeyCode != 0) fallbackNode.hotkeyCode else -8),
+                    inputBindingLabel = o.optString(
+                        "inputBindingLabel",
+                        fallbackNode.hotkeyLabel.takeIf { it.isNotBlank() && it != "Unset" } ?: "Mouse-Move"
+                    ),
                     switchMouseHotkey = o.optString("switchMouseHotkey", fallbackNode.switchMouseHotkey),
                     resetViewHotkey = o.optString("resetViewHotkey", fallbackNode.resetViewHotkey),
                     switchSensitivityHotkey = o.optString("switchSensitivityHotkey", fallbackNode.switchSensitivityHotkey),
@@ -380,7 +389,7 @@ object ControlConfigCodec {
                     }.getOrDefault(fallbackNode.switchSensitivityMode),
                     switchedSensitivityX = o.optInt("switchedSensitivityX", fallbackNode.switchedSensitivityX).coerceIn(1, 1000),
                     switchedSensitivityY = o.optInt("switchedSensitivityY", fallbackNode.switchedSensitivityY).coerceIn(1, 1000),
-                    hidePointerInViewMode = o.optBoolean("hidePointerInViewMode", fallbackNode.switchMouseDisplay),
+                    hidePointerInViewMode = o.optBoolean("hidePointerInViewMode", true),
                     mouseDisplayPosition = runCatching {
                         MouseDisplayPosition.valueOf(o.optString("mouseDisplayPosition", fallbackNode.mouseDisplayPosition.name))
                     }.getOrDefault(fallbackNode.mouseDisplayPosition)
@@ -497,13 +506,15 @@ object ControlConfigCodec {
             viewFrameBottom = node.viewFrameBottom.coerceIn(0.15f, 0.98f),
             anchorXRatio = node.xRatio.coerceIn(0.05f, 0.95f),
             anchorYRatio = node.yRatio.coerceIn(0.08f, 0.92f),
+            inputBindingCode = if (node.hotkeyCode != 0) node.hotkeyCode else -8,
+            inputBindingLabel = node.hotkeyLabel.takeIf { it.isNotBlank() && it != "Unset" } ?: "Mouse-Move",
             switchMouseHotkey = node.switchMouseHotkey,
             resetViewHotkey = node.resetViewHotkey,
             switchSensitivityHotkey = node.switchSensitivityHotkey,
             switchSensitivityMode = node.switchSensitivityMode,
             switchedSensitivityX = node.switchedSensitivityX.coerceIn(1, 1000),
             switchedSensitivityY = node.switchedSensitivityY.coerceIn(1, 1000),
-            hidePointerInViewMode = node.switchMouseDisplay,
+            hidePointerInViewMode = if (node.configJson.isBlank()) true else node.switchMouseDisplay,
             mouseDisplayPosition = node.mouseDisplayPosition
         )
         ComponentType.MOUSE_PICK -> MousePickConfig(
@@ -600,6 +611,8 @@ fun KeyNode.withControlConfig(config: ControlConfig): KeyNode {
             configJson = encoded
         )
         is FpsViewConfig -> copy(
+            hotkeyCode = config.inputBindingCode,
+            hotkeyLabel = config.inputBindingLabel,
             xRatio = config.anchorXRatio.coerceIn(0.05f, 0.95f),
             yRatio = config.anchorYRatio.coerceIn(0.08f, 0.92f),
             sensitivityX = config.sensitivityX.coerceIn(1, 1000),

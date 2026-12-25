@@ -642,7 +642,7 @@ private fun OverlayNodeBadge(
                         maxLines = 1
                     )
                     Text(
-                        text = if (routedToRight) "→ R Aim" else node.switchMouseHotkey.ifBlank { "Mouse-M" },
+                        text = if (routedToRight) "→ R Aim" else node.hotkeyLabel.ifBlank { node.switchMouseHotkey.ifBlank { "Mouse-Move" } },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (routedToRight) KfCyanAccent else KfTextPrimary.copy(alpha = 0.9f),
                         maxLines = 1,

@@ -333,6 +333,7 @@ fun NodeConfigPanel(
                 "wasd_left" -> "Set Move Left Key"
                 "wasd_down" -> "Set Move Backward Key"
                 "wasd_right" -> "Set Move Right Key"
+                "viewInput" -> "Capture Input for View (Move Mouse or Press Key)"
                 "switchMouse" -> "Set View Activation Hotkey"
                 "resetView" -> "Set Reset View Hotkey"
                 "switchSens" -> "Set Switch Sensitivity Hotkey"
@@ -349,6 +350,7 @@ fun NodeConfigPanel(
                             else -> current
                         }
                         is FpsViewConfig -> when (target) {
+                            "viewInput" -> current.withControlConfig(curCfg.copy(inputBindingCode = code, inputBindingLabel = label))
                             "switchMouse" -> current.withControlConfig(curCfg.copy(switchMouseHotkey = label))
                             "resetView" -> current.withControlConfig(curCfg.copy(resetViewHotkey = label))
                             "switchSens" -> current.withControlConfig(curCfg.copy(switchSensitivityHotkey = label))

@@ -285,4 +285,41 @@ class ControlConfigsAndCursorTest {
         assertTrue(abs(diag.joystickVector.unitX - (-0.707f)) < 0.05f)
         assertNotEquals(0f, diag.joystickVector.unitY)
     }
+
+    @Test
+    fun fpsViewInputBindingRoundTripsAndSupportsManualCapture() {
+        val node = KeyNode(
+            id = 20L,
+            componentType = ComponentType.FPS_VIEW,
+            label = "VIEW",
+            sensitivityX = 95,
+            sensitivityY = 110
+        )
+        val initial = node.resolveControlConfig() as FpsViewConfig
+        assertEquals("Mouse-Move", initial.inputBindingLabel)
+
+        val boundMouseBtn = initial.copy(
+            inputBindingCode = com.example.engine.KeyLabelMapper.CODE_MOUSE_RIGHT,
+            inputBindingLabel = "Mouse-R"
+        )
+        val updatedNode = node.withControlConfig(boundMouseBtn)
+        assertEquals(com.example.engine.KeyLabelMapper.CODE_MOUSE_RIGHT, updatedNode.hotkeyCode)
+        assertEquals("Mouse-R", updatedNode.hotkeyLabel)
+
+        val decoded = updatedNode.resolveControlConfig() as FpsViewConfig
+        assertEquals(com.example.engine.KeyLabelMapper.CODE_MOUSE_RIGHT, decoded.inputBindingCode)
+        assertEquals("Mouse-R", decoded.inputBindingLabel)
+        assertEquals(95, decoded.sensitivityX)
+        assertEquals(110, decoded.sensitivityY)
+
+        // Manual mouse-move capture persists cleanly too
+        val boundMove = decoded.copy(
+            inputBindingCode = com.example.engine.KeyLabelMapper.CODE_MOUSE_MOVE,
+            inputBindingLabel = "Mouse-Move"
+        )
+        val moveNode = updatedNode.withControlConfig(boundMove)
+        val decodedMove = moveNode.resolveControlConfig() as FpsViewConfig
+        assertEquals(com.example.engine.KeyLabelMapper.CODE_MOUSE_MOVE, decodedMove.inputBindingCode)
+        assertEquals("Mouse-Move", decodedMove.inputBindingLabel)
+    }
 }

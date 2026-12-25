@@ -225,4 +225,73 @@ class InputDispatcherTest {
         assertTrue(sink.commands.contains("PI 0"))
         assertTrue(sink.commands.contains("PI 1"))
     }
+
+    @Test
+    fun wasdAndViewOperateSimultaneouslyWithoutInterruptingJoystick() = runTest {
+        val sink = FakeTouchSink()
+        val dispatcher = createDispatcher(sink, this)
+        assertTrue(dispatcher.startServer())
+
+        // Hold W on Slot 0
+        dispatcher.updateJoystickVector(300f, 700f, 300f, 560f, active = true)
+        assertEquals(PointerSlotAllocator.SLOT_JOYSTICK, dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK)?.slot)
+
+        // Move camera and trigger edge re-anchor on Slot 1 while W remains held
+        dispatcher.updateViewDelta(1700f, 500f, 1780f, 510f, needsReanchor = false)
+        dispatcher.updateViewDelta(1700f, 500f, 1860f, 520f, needsReanchor = true)
+        dispatcher.updateJoystickVector(300f, 700f, 400f, 600f, active = true) // add D (diagonal)
+        dispatcher.updateViewDelta(1700f, 500f, 1750f, 490f, needsReanchor = false)
+
+        // Slot 0 MUST NEVER be lifted during any camera move or re-anchor
+        assertFalse(
+            "Joystick Slot 0 must never receive UP while WASD is held",
+            sink.commands.any { it.startsWith("U ${PointerSlotAllocator.SLOT_JOYSTICK} ") }
+        )
+        assertTrue(
+            "View Slot 1 must re-anchor cleanly",
+            sink.commands.any { it.startsWith("U ${PointerSlotAllocator.SLOT_VIEW} ") }
+        )
+        assertEquals(2, dispatcher.activeSlotCount())
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+    }
+
+    @Test
+    fun setInjectionAllowedFalseImmediatelyStopsLoopAndPreventsNewTaps() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val sink = FakeTouchSink()
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val dispatcher = InputDispatcher(
+            privilegeManager = PrivilegeManager(context),
+            customSink = sink,
+            scope = TestScope(testDispatcher)
+        )
+        assertTrue(dispatcher.startServer())
+
+        // Start continuous loop tap
+        dispatcher.startLoopTap(
+            ownerKey = "loop_btn",
+            xPx = 1800,
+            yPx = 700,
+            intervalMs = 40,
+            tapDurationMs = 15,
+            maxDurationMs = 0
+        )
+        testDispatcher.scheduler.advanceTimeBy(100)
+        testDispatcher.scheduler.runCurrent()
+        val downsBeforePause = sink.commands.count { it.startsWith("D ") }
+        assertTrue("Loop should have tapped before pausing", downsBeforePause >= 2)
+
+        // Simulate lock screen / leaving target app
+        dispatcher.setInjectionAllowed(false)
+        testDispatcher.scheduler.advanceTimeBy(2000)
+        testDispatcher.scheduler.runCurrent()
+
+        val downsAfterPause = sink.commands.count { it.startsWith("D ") }
+        assertEquals("Zero new taps may fire after injection is blocked", downsBeforePause, downsAfterPause)
+        assertEquals(0, dispatcher.activeSlotCount())
+        assertFalse(dispatcher.dispatchTap("extra_tap", 500, 500))
+        assertFalse(dispatcher.pointerDown("extra_down", PointerScope.GAME_ACTION, 500f, 500f))
+        assertEquals(downsBeforePause, sink.commands.count { it.startsWith("D ") })
+    }
 }
