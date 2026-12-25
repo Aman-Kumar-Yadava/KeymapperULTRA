@@ -5,6 +5,8 @@ import com.example.data.InstalledAppsRepository
 import com.example.data.KeyForgeRepository
 import com.example.data.SettingsDataStore
 import com.example.data.local.KeyForgeDatabase
+import com.example.data.model.MouseControlMode
+import com.example.engine.DeviceRegistry
 import com.example.engine.GameInputBridge
 import com.example.engine.InputDispatcher
 import com.example.engine.PrivilegeManager
@@ -21,13 +23,33 @@ class AppContainer(application: Application) {
     )
 
     @Volatile
-    var onMouseModeCallback: ((com.example.data.model.MouseControlMode) -> Unit)? = null
+    var onMouseModeCallback: ((MouseControlMode) -> Unit)? = null
 
     val inputBridge: GameInputBridge = GameInputBridge(
         privilegeManager = privilegeManager,
         dispatcher = inputDispatcher,
         onMouseModeChanged = { mode -> onMouseModeCallback?.invoke(mode) }
     )
+
+    val deviceRegistry: DeviceRegistry = DeviceRegistry(
+        context = application,
+        onDeviceDisconnected = { device ->
+            inputBridge.onDeviceDisconnected(device)
+            syncDeviceFlags()
+        },
+        onDeviceConnected = { device ->
+            inputBridge.onDeviceConnected(device)
+            syncDeviceFlags()
+        }
+    )
+
+    fun syncDeviceFlags() {
+        val list = deviceRegistry.devices.value
+        inputBridge.updateConnectionStatus(
+            keyboardConnected = list.any { it.isKeyboard },
+            mouseConnected = list.any { it.isMouse }
+        )
+    }
 }
 
 class KeyForgeApp : Application() {
@@ -37,10 +59,13 @@ class KeyForgeApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.deviceRegistry.startMonitoring()
+        container.syncDeviceFlags()
     }
 
     override fun onTerminate() {
         super.onTerminate()
+        container.deviceRegistry.stopMonitoring()
         container.inputBridge.stopCapture()
         container.privilegeManager.cleanup()
     }

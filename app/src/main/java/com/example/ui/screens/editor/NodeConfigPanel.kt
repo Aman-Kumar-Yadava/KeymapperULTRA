@@ -148,6 +148,27 @@ fun NodeConfigPanel(
 
             ConfigDashedDivider()
 
+            ConfigSwitchRow(
+                label = "Control Enabled",
+                checked = node.enabled,
+                onCheckedChange = { c -> onUpdate { it.copy(enabled = c) } },
+                onHelp = {
+                    helpMessage = "Control Enabled" to
+                        "Temporarily disable this control without deleting its mapping or position."
+                }
+            )
+
+            StepperSliderRow(
+                label = "Button Opacity",
+                value = node.nodeOpacity,
+                range = 0.15f..1.0f,
+                displayText = "${(node.nodeOpacity * 100).roundToInt()}%",
+                step = 0.05f,
+                onChange = { v -> onUpdate { it.copy(nodeOpacity = v.coerceIn(0.15f, 1.0f)) } }
+            )
+
+            ConfigDashedDivider()
+
             if (node.componentType == ComponentType.FPS_VIEW) {
                 FpsViewConfigSection(
                     node = node,
@@ -657,6 +678,15 @@ private fun FpsViewConfigSection(
     )
 
     StepperSliderRow(
+        label = "Mouse Acceleration (Fast Flick Boost)",
+        value = node.mouseAcceleration,
+        range = 0f..3.0f,
+        displayText = String.format("%.2f", node.mouseAcceleration),
+        step = 0.1f,
+        onChange = { v -> onUpdate { it.copy(mouseAcceleration = v.coerceIn(0f, 3.0f)) } }
+    )
+
+    StepperSliderRow(
         label = "Counter Acceleration (Higher = heavy)",
         value = node.counterAcceleration,
         range = 0f..15f,
@@ -664,6 +694,53 @@ private fun FpsViewConfigSection(
         step = 0.5f,
         onChange = { v -> onUpdate { it.copy(counterAcceleration = v) } }
     )
+
+    ConfigSwitchRow(
+        label = "Custom View Frame Bounds",
+        checked = node.customViewFrame,
+        onCheckedChange = { c -> onUpdate { it.copy(customViewFrame = c) } },
+        onHelp = {
+            onShowHelp(
+                "Custom View Frame",
+                "Restricts virtual camera swipes inside custom left/top/right/bottom screen ratios so edges never trigger unwanted buttons."
+            )
+        }
+    )
+
+    if (node.customViewFrame) {
+        StepperSliderRow(
+            label = "Frame Left (%)",
+            value = node.viewFrameLeft * 100f,
+            range = 10f..80f,
+            displayText = "${(node.viewFrameLeft * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onUpdate { it.copy(viewFrameLeft = (v / 100f).coerceIn(0.1f, it.viewFrameRight - 0.1f)) } }
+        )
+        StepperSliderRow(
+            label = "Frame Right (%)",
+            value = node.viewFrameRight * 100f,
+            range = 20f..98f,
+            displayText = "${(node.viewFrameRight * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onUpdate { it.copy(viewFrameRight = (v / 100f).coerceIn(it.viewFrameLeft + 0.1f, 0.98f)) } }
+        )
+        StepperSliderRow(
+            label = "Frame Top (%)",
+            value = node.viewFrameTop * 100f,
+            range = 5f..75f,
+            displayText = "${(node.viewFrameTop * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onUpdate { it.copy(viewFrameTop = (v / 100f).coerceIn(0.05f, it.viewFrameBottom - 0.1f)) } }
+        )
+        StepperSliderRow(
+            label = "Frame Bottom (%)",
+            value = node.viewFrameBottom * 100f,
+            range = 25f..98f,
+            displayText = "${(node.viewFrameBottom * 100).roundToInt()}%",
+            step = 1f,
+            onChange = { v -> onUpdate { it.copy(viewFrameBottom = (v / 100f).coerceIn(it.viewFrameTop + 0.1f, 0.98f)) } }
+        )
+    }
 
     ConfigDashedDivider()
 

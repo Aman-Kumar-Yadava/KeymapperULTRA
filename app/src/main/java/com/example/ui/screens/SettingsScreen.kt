@@ -70,6 +70,7 @@ fun SettingsScreen(
     status: SystemStatusSnapshot,
     diagnostics: InputBridgeDiagnostics,
     onOpenSetupWizard: () -> Unit,
+    onOpenDevicesScreen: () -> Unit = {},
     onRefreshStatus: () -> Unit,
     onSetEnginePreference: (EnginePreference) -> Unit,
     onSetDefaultOpacity: (Float) -> Unit,
@@ -123,7 +124,7 @@ fun SettingsScreen(
                 ) {
                     SettingsToggleRow(
                         title = "Hide Mouse Pointer in View Mode",
-                        subtitle = "Hides cursor and captures raw mouse deltas for 360° aiming",
+                        subtitle = "Requests exclusive mouse grab on Root; warns cleanly if blocked on Shizuku/ROM",
                         checked = preferences.hideMousePointerInViewMode,
                         onCheckedChange = onSetHidePointerInViewMode
                     )
@@ -140,7 +141,7 @@ fun SettingsScreen(
                                 Text("Mode Changer Hotkey", style = MaterialTheme.typography.titleMedium, color = KfTextPrimary)
                             }
                             Text(
-                                text = "Toggles View (Hidden) ↔ Cursor (Visible) in-game",
+                                text = "Toggles Cursor Mode (launch default) ↔ FPS View Mode",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = KfTextSecondary
                             )
@@ -170,8 +171,8 @@ fun SettingsScreen(
                         shape = RoundedCornerShape(8.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (diagnostics.isCapturing) KfEmeraldConnected.copy(alpha = 0.6f)
-                            else KfAmberWarning.copy(alpha = 0.5f)
+                            if (diagnostics.isCapturing && !diagnostics.grabStatus.isWarning) KfEmeraldConnected.copy(alpha = 0.6f)
+                            else KfAmberWarning.copy(alpha = 0.55f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -182,12 +183,17 @@ fun SettingsScreen(
                                 color = if (diagnostics.isCapturing) KfEmeraldConnected else KfAmberWarning
                             )
                             Text(
+                                text = "Grab: ${diagnostics.grabStatus.label} • Slots: ${diagnostics.activeSlots} • SYN_DROP: ${diagnostics.synDroppedCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (diagnostics.grabStatus.isWarning) KfAmberWarning else KfTextPrimary
+                            )
+                            Text(
                                 text = "Events In: ${diagnostics.eventsCaptured} • Touches Out: ${diagnostics.injectionsSent}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = KfTextPrimary
                             )
                             Text(
-                                text = diagnostics.lastError ?: diagnostics.lastRawEvent,
+                                text = diagnostics.grabWarning ?: diagnostics.lastError ?: diagnostics.lastRawEvent,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = KfTextSecondary
                             )
@@ -240,6 +246,31 @@ fun SettingsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp)) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = KfCyanAccent, modifier = Modifier.size(18.dp))
                             }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenDevicesScreen,
+                        color = KfPanelElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, KfCyanAccent.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_open_devices_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Keyboard, contentDescription = null, tint = KfCyanAccent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Devices & Diagnostics",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = KfCyanAccent,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

@@ -69,6 +69,7 @@ private object Routes {
     const val EDITOR = "editor"
     const val PROFILES = "profiles"
     const val SETTINGS = "settings"
+    const val DEVICES = "devices"
 }
 
 private data class NavTab(
@@ -100,7 +101,8 @@ class MainActivity : ComponentActivity() {
                         repository = container.repository,
                         settingsStore = container.settingsStore,
                         privilegeManager = container.privilegeManager,
-                        inputBridge = container.inputBridge
+                        inputBridge = container.inputBridge,
+                        deviceRegistry = container.deviceRegistry
                     )
                 )
                 KeyForgeRoot(vm = vm)
@@ -126,6 +128,7 @@ private fun KeyForgeRoot(vm: MainViewModel) {
     val isProbing by vm.isProbingEngine.collectAsStateWithLifecycle()
     val overlayRunning by vm.overlayRunning.collectAsStateWithLifecycle()
     val bannerMessage by vm.statusBannerMessage.collectAsStateWithLifecycle()
+    val inputDevices by vm.inputDevices.collectAsStateWithLifecycle()
 
     LaunchedEffect(bannerMessage) {
         val msg = bannerMessage ?: return@LaunchedEffect
@@ -348,6 +351,7 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                             status = status,
                             diagnostics = diagnostics,
                             onOpenSetupWizard = { navController.navigate(Routes.SETUP) },
+                            onOpenDevicesScreen = { navController.navigate(Routes.DEVICES) },
                             onRefreshStatus = { vm.refreshSystemStatus(probeRoot = false) },
                             onSetEnginePreference = vm::setEnginePreference,
                             onSetDefaultOpacity = vm::setDefaultOpacity,
@@ -359,6 +363,20 @@ private fun KeyForgeRoot(vm: MainViewModel) {
                             onSetHidePointerInViewMode = vm::setHideMousePointerInViewMode,
                             onSetMouseModeToggleHotkey = vm::setMouseModeToggleHotkey,
                             onSetEnableEvdevCapture = vm::setEnableEvdevCapture
+                        )
+                    }
+
+                    composable(Routes.DEVICES) {
+                        com.example.ui.screens.DevicesDiagnosticsScreen(
+                            devices = inputDevices,
+                            preferences = preferences,
+                            status = status,
+                            diagnostics = diagnostics,
+                            onRefreshDevices = vm::refreshInputDevices,
+                            onSelectPreferredKeyboard = vm::setPreferredKeyboard,
+                            onSelectPreferredMouse = vm::setPreferredMouse,
+                            onReleaseAllPointers = vm::safeReleaseAllPointers,
+                            onBack = { navController.popBackStack() }
                         )
                     }
                 }

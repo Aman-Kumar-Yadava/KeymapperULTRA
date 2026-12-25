@@ -14,7 +14,7 @@ object ProfileSerializer {
 
     fun exportToJson(profile: KeymapProfile): String {
         val root = JSONObject()
-        root.put("schema", "keyforge_profile_v1")
+        root.put("schema", "keyforge_profile_v2")
         root.put("name", profile.name)
         root.put("gamePackageName", profile.gamePackageName)
         root.put("description", profile.description)
@@ -33,6 +33,8 @@ object ProfileSerializer {
             obj.put("endXRatio", n.endXRatio.toDouble())
             obj.put("endYRatio", n.endYRatio.toDouble())
             obj.put("radiusDp", n.radiusDp.toDouble())
+            obj.put("enabled", n.enabled)
+            obj.put("nodeOpacity", n.nodeOpacity.toDouble())
             obj.put("touchType", n.touchType.name)
             obj.put("crazyTapCps", n.crazyTapCps)
             obj.put("loopIntervalMs", n.loopIntervalMs)
@@ -46,6 +48,10 @@ object ProfileSerializer {
             obj.put("resetViewHotkey", n.resetViewHotkey)
             obj.put("mouseDisplayPosition", n.mouseDisplayPosition.name)
             obj.put("customViewFrame", n.customViewFrame)
+            obj.put("viewFrameLeft", n.viewFrameLeft.toDouble())
+            obj.put("viewFrameTop", n.viewFrameTop.toDouble())
+            obj.put("viewFrameRight", n.viewFrameRight.toDouble())
+            obj.put("viewFrameBottom", n.viewFrameBottom.toDouble())
             obj.put("sensitivityX", n.sensitivityX)
             obj.put("sensitivityY", n.sensitivityY)
             obj.put("linkSensitivity", n.linkSensitivity)
@@ -56,6 +62,7 @@ object ProfileSerializer {
             obj.put("onlyReleaseAtEdge", n.onlyReleaseAtEdge)
             obj.put("releaseDelayMs", n.releaseDelayMs)
             obj.put("pressDelayMs", n.pressDelayMs)
+            obj.put("mouseAcceleration", n.mouseAcceleration.toDouble())
             obj.put("counterAcceleration", n.counterAcceleration.toDouble())
             obj.put("preventViewFreeze", n.preventViewFreeze)
             obj.put("smoothAimCurve", n.smoothAimCurve)
@@ -93,7 +100,9 @@ object ProfileSerializer {
                             yRatio = o.optDouble("yRatio", 0.5).toFloat().coerceIn(0.05f, 0.95f),
                             endXRatio = o.optDouble("endXRatio", 0.6).toFloat().coerceIn(0.03f, 0.97f),
                             endYRatio = o.optDouble("endYRatio", 0.5).toFloat().coerceIn(0.05f, 0.95f),
-                            radiusDp = o.optDouble("radiusDp", 24.0).toFloat().coerceIn(16f, 54f),
+                            radiusDp = o.optDouble("radiusDp", 24.0).toFloat().coerceIn(16f, 76f),
+                            enabled = o.optBoolean("enabled", true),
+                            nodeOpacity = o.optDouble("nodeOpacity", 1.0).toFloat().coerceIn(0.15f, 1.0f),
                             touchType = when (val raw = o.optString("touchType", "TAP")) {
                                 "CRAZY_TAP" -> TouchBehaviorType.LOOP_TAP
                                 else -> runCatching { TouchBehaviorType.valueOf(raw) }.getOrDefault(TouchBehaviorType.TAP)
@@ -114,6 +123,10 @@ object ProfileSerializer {
                                 MouseDisplayPosition.valueOf(o.optString("mouseDisplayPosition", "CENTER"))
                             }.getOrDefault(MouseDisplayPosition.CENTER),
                             customViewFrame = o.optBoolean("customViewFrame", false),
+                            viewFrameLeft = o.optDouble("viewFrameLeft", 0.53).toFloat().coerceIn(0.05f, 0.90f),
+                            viewFrameTop = o.optDouble("viewFrameTop", 0.14).toFloat().coerceIn(0.05f, 0.85f),
+                            viewFrameRight = o.optDouble("viewFrameRight", 0.95).toFloat().coerceIn(0.15f, 0.98f),
+                            viewFrameBottom = o.optDouble("viewFrameBottom", 0.86).toFloat().coerceIn(0.20f, 0.98f),
                             sensitivityX = o.optInt("sensitivityX", 104).coerceIn(1, 1000),
                             sensitivityY = o.optInt("sensitivityY", 118).coerceIn(1, 1000),
                             linkSensitivity = o.optBoolean("linkSensitivity", false),
@@ -126,6 +139,7 @@ object ProfileSerializer {
                             onlyReleaseAtEdge = o.optBoolean("onlyReleaseAtEdge", false),
                             releaseDelayMs = o.optInt("releaseDelayMs", 0).coerceIn(0, 500),
                             pressDelayMs = o.optInt("pressDelayMs", 15).coerceIn(0, 500),
+                            mouseAcceleration = o.optDouble("mouseAcceleration", 0.0).toFloat().coerceIn(0f, 3.0f),
                             counterAcceleration = o.optDouble("counterAcceleration", 6.0).toFloat().coerceIn(0f, 15f),
                             preventViewFreeze = o.optBoolean("preventViewFreeze", false),
                             smoothAimCurve = o.optBoolean("smoothAimCurve", true),

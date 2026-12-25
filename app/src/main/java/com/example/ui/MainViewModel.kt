@@ -13,15 +13,19 @@ import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.EnginePreference
 import com.example.data.model.GameEntry
 import com.example.data.model.InputBridgeDiagnostics
+import com.example.data.model.InputDeviceInfo
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.KeyNode
 import com.example.data.model.KeymapProfile
 import com.example.data.model.PresetTemplate
 import com.example.data.model.SystemStatusSnapshot
+import com.example.engine.DeviceRegistry
 import com.example.engine.GameInputBridge
 import com.example.engine.PrivilegeManager
 import com.example.service.KeymapOverlayService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -51,7 +55,8 @@ class MainViewModel(
     private val repository: KeyForgeRepository,
     private val settingsStore: SettingsDataStore,
     val privilegeManager: PrivilegeManager,
-    private val inputBridge: GameInputBridge
+    private val inputBridge: GameInputBridge,
+    private val deviceRegistry: DeviceRegistry? = null
 ) : ViewModel() {
 
     val preferences: StateFlow<AppPreferences> = settingsStore.preferencesFlow
@@ -59,6 +64,8 @@ class MainViewModel(
 
     val systemStatus: StateFlow<SystemStatusSnapshot> = privilegeManager.status
     val bridgeDiagnostics: StateFlow<InputBridgeDiagnostics> = inputBridge.diagnostics
+    val inputDevices: StateFlow<List<InputDeviceInfo>> =
+        deviceRegistry?.devices ?: MutableStateFlow(emptyList())
 
     val games: StateFlow<List<GameEntry>> = repository.gamesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -534,17 +541,95 @@ class MainViewModel(
         viewModelScope.launch { settingsStore.setEnableEvdevCapture(enabled) }
     }
 
+    fun refreshInputDevices(probeEvdev: Boolean = false) {
+        viewModelScope.launch {
+            val registry = deviceRegistry ?: return@launch
+            if (probeEvdev) {
+                val raw = withContext(Dispatchers.IO) { privilegeManager.probeEvdevDevices() }
+                val rootReady = privilegeManager.status.value.rootGranted
+                registry.updatePrivilegedEvdevMap(raw, rootReady)
+                _statusBannerMessage.value = if (raw != null) {
+                    "Scanned /dev/input/event* nodes."
+                } else {
+                    "Listed Android InputDevices (enable Root/Shizuku for evdev paths)."
+                }
+            } else {
+                registry.refreshNow()
+            }
+            val list = registry.devices.value
+            inputBridge.updateConnectionStatus(
+                keyboardConnected = list.any { it.isKeyboard },
+                mouseConnected = list.any { it.isMouse }
+            )
+            applyDeviceFilters(preferences.value)
+        }
+    }
+
+    fun setPreferredKeyboard(descriptor: String) {
+        viewModelScope.launch {
+            settingsStore.setPreferredKeyboard(descriptor)
+            val kbPath = deviceRegistry?.findBestKeyboard(descriptor)?.evdevPath
+            val mousePath = preferences.value.preferredMouseDescriptor
+                .takeIf { it.isNotBlank() }
+                ?.let { deviceRegistry?.findBestMouse(it)?.evdevPath }
+            inputBridge.updateDeviceFilters(
+                if (descriptor.isBlank()) null else kbPath,
+                mousePath
+            )
+            _statusBannerMessage.value = if (descriptor.isBlank()) {
+                "Keyboard selection set to Auto (all connected)."
+            } else {
+                "Preferred keyboard updated."
+            }
+        }
+    }
+
+    fun setPreferredMouse(descriptor: String) {
+        viewModelScope.launch {
+            settingsStore.setPreferredMouse(descriptor)
+            val kbPath = preferences.value.preferredKeyboardDescriptor
+                .takeIf { it.isNotBlank() }
+                ?.let { deviceRegistry?.findBestKeyboard(it)?.evdevPath }
+            val mousePath = deviceRegistry?.findBestMouse(descriptor)?.evdevPath
+            inputBridge.updateDeviceFilters(
+                kbPath,
+                if (descriptor.isBlank()) null else mousePath
+            )
+            _statusBannerMessage.value = if (descriptor.isBlank()) {
+                "Mouse selection set to Auto (all connected)."
+            } else {
+                "Preferred mouse updated."
+            }
+        }
+    }
+
+    private fun applyDeviceFilters(prefs: AppPreferences) {
+        val kbPath = prefs.preferredKeyboardDescriptor
+            .takeIf { it.isNotBlank() }
+            ?.let { deviceRegistry?.findBestKeyboard(it)?.evdevPath }
+        val mousePath = prefs.preferredMouseDescriptor
+            .takeIf { it.isNotBlank() }
+            ?.let { deviceRegistry?.findBestMouse(it)?.evdevPath }
+        inputBridge.updateDeviceFilters(kbPath, mousePath)
+    }
+
+    fun safeReleaseAllPointers() {
+        inputBridge.safeReleaseAllPointers()
+        _statusBannerMessage.value = "Released all active virtual touch pointers."
+    }
+
     fun getAppIcon(packageName: String) = repository.appsRepository.getAppIcon(packageName)
 
     class Factory(
         private val repository: KeyForgeRepository,
         private val settingsStore: SettingsDataStore,
         private val privilegeManager: PrivilegeManager,
-        private val inputBridge: GameInputBridge
+        private val inputBridge: GameInputBridge,
+        private val deviceRegistry: DeviceRegistry? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MainViewModel(repository, settingsStore, privilegeManager, inputBridge) as T
+            return MainViewModel(repository, settingsStore, privilegeManager, inputBridge, deviceRegistry) as T
         }
     }
 }

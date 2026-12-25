@@ -67,9 +67,41 @@ enum class ActiveEngineState(val label: String) {
 }
 
 enum class MouseControlMode(val label: String) {
-    VIEW_HIDDEN("View Mode (Pointer Hidden)"),
-    CURSOR_VISIBLE("Cursor Mode (Pointer Visible)")
+    CURSOR_VISIBLE("Cursor Mode (Visible)"),
+    MOUSE_PICK("Mouse Pick Mode"),
+    VIEW_LOCKED("FPS View Mode (Aim Lock)")
 }
+
+enum class PointerGrabStatus(val label: String, val isWarning: Boolean) {
+    IDLE("Inactive", false),
+    ACTIVE_ROOT_GRAB("Exclusive Grab Active", false),
+    UNAVAILABLE_SHIZUKU("Grab Blocked (Shizuku — Game Focused)", true),
+    UNAVAILABLE_PERMISSION("Grab Unavailable — Game Focused", true),
+    DISABLED_BY_USER("Cursor Hiding Disabled", false)
+}
+
+data class InputDeviceInfo(
+    val id: Int,
+    val descriptor: String,
+    val name: String,
+    val vendorId: Int,
+    val productId: Int,
+    val isExternal: Boolean,
+    val isKeyboard: Boolean,
+    val isMouse: Boolean,
+    val hasRelativeMotion: Boolean,
+    val isVirtual: Boolean,
+    val evdevPath: String? = null,
+    val supportsGrabProbe: Boolean = false
+)
+
+data class TouchRippleEvent(
+    val slot: Int,
+    val xPx: Float,
+    val yPx: Float,
+    val isDown: Boolean,
+    val timestampMs: Long
+)
 
 data class BattlegroundButtonTemplate(
     val id: String,
@@ -107,6 +139,8 @@ data class KeyNode(
     val endXRatio: Float = 0.62f,
     val endYRatio: Float = 0.5f,
     val radiusDp: Float = 26f,
+    val enabled: Boolean = true,
+    val nodeOpacity: Float = 1.0f,
     val touchType: TouchBehaviorType = TouchBehaviorType.TAP,
     // Loop Tap customization fields
     val crazyTapCps: Int = 10,
@@ -122,6 +156,10 @@ data class KeyNode(
     val resetViewHotkey: String = "Return",
     val mouseDisplayPosition: MouseDisplayPosition = MouseDisplayPosition.CENTER,
     val customViewFrame: Boolean = false,
+    val viewFrameLeft: Float = 0.53f,
+    val viewFrameTop: Float = 0.14f,
+    val viewFrameRight: Float = 0.95f,
+    val viewFrameBottom: Float = 0.86f,
     val sensitivityX: Int = 104,
     val sensitivityY: Int = 118,
     val linkSensitivity: Boolean = false,
@@ -132,6 +170,7 @@ data class KeyNode(
     val onlyReleaseAtEdge: Boolean = false,
     val releaseDelayMs: Int = 0,
     val pressDelayMs: Int = 15,
+    val mouseAcceleration: Float = 0.0f,
     val counterAcceleration: Float = 6.0f,
     val preventViewFreeze: Boolean = false,
     val smoothAimCurve: Boolean = true,
@@ -196,10 +235,21 @@ data class SystemStatusSnapshot(
 
 data class InputBridgeDiagnostics(
     val isCapturing: Boolean = false,
+    val isMultiTouchReady: Boolean = false,
     val backendName: String = "Idle",
     val mouseMode: MouseControlMode = MouseControlMode.CURSOR_VISIBLE,
+    val grabStatus: PointerGrabStatus = PointerGrabStatus.IDLE,
+    val grabWarning: String? = null,
     val eventsCaptured: Int = 0,
     val injectionsSent: Int = 0,
+    val failedInjections: Int = 0,
+    val activeSlots: Int = 0,
+    val heldKeyCount: Int = 0,
+    val synDroppedCount: Int = 0,
+    val keyboardConnected: Boolean = false,
+    val mouseConnected: Boolean = false,
+    val lastCursorXRatio: Float = 0.5f,
+    val lastCursorYRatio: Float = 0.5f,
     val lastRawEvent: String = "No input captured yet",
     val lastError: String? = null
 )
@@ -216,5 +266,7 @@ data class AppPreferences(
     val hideMousePointerInViewMode: Boolean = true,
     val mouseModeToggleHotkeyCode: Int = -3, // CODE_MOUSE_MIDDLE
     val mouseModeToggleHotkeyLabel: String = "Mouse-M",
-    val enableEvdevCapture: Boolean = true
+    val enableEvdevCapture: Boolean = true,
+    val preferredKeyboardDescriptor: String = "",
+    val preferredMouseDescriptor: String = ""
 )

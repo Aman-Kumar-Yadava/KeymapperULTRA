@@ -2,79 +2,63 @@ package com.example.engine
 
 import com.example.data.model.ActiveEngineState
 import com.example.data.model.MacroStep
+import com.example.data.model.TouchRippleEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.ConcurrentHashMap
 
-class InputDispatcher(
-    private val privilegeManager: PrivilegeManager,
-    private val appApkPath: String = ""
-) {
-    companion object {
-        const val SLOT_JOYSTICK = 0
-        const val SLOT_VIEW = 1
-        const val SLOT_SWIPE = 9
-    }
+/**
+ * Low-level command transport interface enabling deterministic unit testing
+ * of InputDispatcher without requiring a live root/Shizuku daemon.
+ */
+interface TouchInjectionSink {
+    val isReady: Boolean
+    val backendLabel: String
+    fun start(): Boolean
+    fun send(command: String): Boolean
+    fun stop()
+}
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(3))
-    private val activeLoopJobs = ConcurrentHashMap<Long, Job>()
+private class DaemonTouchInjectionSink(
+    private val privilegeManager: PrivilegeManager,
+    private val appApkPath: String,
+    private val onDaemonError: (String) -> Unit
+) : TouchInjectionSink {
 
     private var serverProcess: Process? = null
     private var serverWriter: OutputStreamWriter? = null
+    private var stderrReaderThread: Thread? = null
 
     @Volatile
-    var isServerReady: Boolean = false
+    override var isReady: Boolean = false
         private set
 
     @Volatile
-    var activeBackendLabel: String = "Unavailable"
+    override var backendLabel: String = "Unavailable"
         private set
-
-    @Volatile
-    private var joyIsDown = false
-    @Volatile
-    private var lastJoyX = 0f
-    @Volatile
-    private var lastJoyY = 0f
-    @Volatile
-    private var joyRampJob: Job? = null
-
-    @Volatile
-    private var viewIsDown = false
-    @Volatile
-    private var lastViewX = 0f
-    @Volatile
-    private var lastViewY = 0f
-
-    @Volatile
-    private var fallbackJoyJob: Job? = null
-
-    val canInjectLive: Boolean
-        get() {
-            val engine = privilegeManager.status.value.activeEngine
-            return engine == ActiveEngineState.ROOT_READY || engine == ActiveEngineState.SHIZUKU_READY
-        }
 
     @Synchronized
-    fun startServer(): Boolean {
-        if (isServerReady && isProcessAlive(serverProcess)) return true
-        stopServer()
+    override fun start(): Boolean {
+        if (isReady && isProcessAlive(serverProcess)) return true
+        stop()
 
         val engine = privilegeManager.status.value.activeEngine
         val engineShort = when (engine) {
             ActiveEngineState.ROOT_READY -> "Root"
             ActiveEngineState.SHIZUKU_READY -> "Shizuku"
             else -> {
-                activeBackendLabel = "Unavailable"
+                backendLabel = "Unavailable"
                 return false
             }
         }
@@ -88,13 +72,14 @@ class InputDispatcher(
 
         val proc = privilegeManager.openPrivilegedStreamProcess(cmd)
         if (proc == null) {
-            activeBackendLabel = "Fallback ($engineShort input)"
+            backendLabel = "MultiTouch Unavailable ($engineShort)"
+            onDaemonError("Could not launch TouchInjectorServer via $engineShort.")
             return false
         }
 
         return runCatching {
             val reader = BufferedReader(InputStreamReader(proc.inputStream))
-            val deadline = System.currentTimeMillis() + 2500L
+            val deadline = System.currentTimeMillis() + 2800L
             var readyLine: String? = null
             while (System.currentTimeMillis() < deadline) {
                 if (reader.ready()) {
@@ -102,57 +87,87 @@ class InputDispatcher(
                     break
                 }
                 if (!isProcessAlive(proc)) break
-                Thread.sleep(20L)
+                Thread.sleep(15L)
             }
 
             if (readyLine?.trim() == "READY") {
                 serverProcess = proc
                 serverWriter = OutputStreamWriter(proc.outputStream)
-                isServerReady = true
-                activeBackendLabel = "MultiTouch ($engineShort)"
+                isReady = true
+                backendLabel = "MultiTouch ($engineShort)"
+                startStatusMonitor(reader)
                 true
             } else {
+                val reason = readyLine?.trim().orEmpty().ifBlank { "daemon exited before READY" }
                 runCatching { proc.destroy() }
-                isServerReady = false
-                activeBackendLabel = "Fallback ($engineShort input)"
+                isReady = false
+                backendLabel = "MultiTouch Unavailable ($engineShort)"
+                onDaemonError("Touch daemon failed ($reason).")
                 false
             }
-        }.getOrElse {
+        }.getOrElse { err ->
             runCatching { proc.destroy() }
-            isServerReady = false
-            activeBackendLabel = "Fallback ($engineShort input)"
+            isReady = false
+            backendLabel = "MultiTouch Unavailable ($engineShort)"
+            onDaemonError("Touch daemon error: ${err.message ?: "unknown"}.")
             false
         }
     }
 
-    @Synchronized
-    fun stopServer() {
-        runCatching {
-            serverWriter?.write("Q\n")
-            serverWriter?.flush()
-            serverWriter?.close()
+    private fun startStatusMonitor(reader: BufferedReader) {
+        stderrReaderThread?.interrupt()
+        stderrReaderThread = Thread {
+            runCatching {
+                while (isReady && !Thread.currentThread().isInterrupted) {
+                    val line = reader.readLine() ?: break
+                    if (line.startsWith("ERR:")) {
+                        onDaemonError("Injector reported: $line")
+                    }
+                }
+            }
+            if (isReady) {
+                isReady = false
+                backendLabel = "Daemon Disconnected"
+                onDaemonError("MultiTouch daemon stream closed unexpectedly.")
+            }
+        }.apply {
+            isDaemon = true
+            name = "kf-touch-monitor"
+            start()
         }
-        runCatching { serverProcess?.destroy() }
-        serverWriter = null
-        serverProcess = null
-        isServerReady = false
-        joyIsDown = false
-        viewIsDown = false
     }
 
     @Synchronized
-    private fun sendCmd(line: String): Boolean {
+    override fun send(command: String): Boolean {
         val w = serverWriter
-        if (!isServerReady || w == null) return false
+        if (!isReady || w == null) return false
         return runCatching {
-            w.write(line)
+            w.write(command)
             w.write("\n")
             w.flush()
             true
-        }.getOrElse {
-            stopServer()
+        }.getOrElse { err ->
+            onDaemonError("Daemon write failed: ${err.message ?: "pipe broken"}.")
+            stop()
             false
         }
+    }
+
+    @Synchronized
+    override fun stop() {
+        val w = serverWriter
+        val proc = serverProcess
+        isReady = false
+        serverWriter = null
+        serverProcess = null
+        stderrReaderThread?.interrupt()
+        stderrReaderThread = null
+        runCatching {
+            w?.write("Q\n")
+            w?.flush()
+            w?.close()
+        }
+        runCatching { proc?.destroy() }
     }
 
     private fun isProcessAlive(proc: Process?): Boolean {
@@ -162,83 +177,201 @@ class InputDispatcher(
             false
         }.getOrDefault(true)
     }
+}
 
-    fun pointerDown(slot: Int, x: Float, y: Float): Boolean {
-        return if (isServerReady) {
-            sendCmd("D $slot ${x.toInt()} ${y.toInt()}")
-        } else {
-            privilegeManager.executePrivilegedCommand("input tap ${x.toInt()} ${y.toInt()}")
-        }
+/**
+ * Persistent collision-free multitouch dispatcher backed by TouchInjectorServer.
+ * Guarantees:
+ *   - No shell-spawning `input tap` / `input swipe` fallback during live gameplay.
+ *   - Collision-safe 10-slot allocation via PointerSlotAllocator.
+ *   - Guaranteed pointer-up cleanup on Loop Tap / Macro cancellation, mode switches, and stopAll().
+ *   - Zero competing coroutine joystick ramps — ordered immediate DOWN/MOVE/UP delivery.
+ */
+class InputDispatcher(
+    private val privilegeManager: PrivilegeManager,
+    appApkPath: String = "",
+    private val customSink: TouchInjectionSink? = null,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(3))
+) {
+    companion object {
+        const val OWNER_JOYSTICK = "sys_joystick"
+        const val OWNER_VIEW = "sys_view"
+        const val OWNER_SWIPE_PREFIX = "swipe_"
+        const val OWNER_MACRO_PREFIX = "macro_"
     }
 
-    fun pointerMove(slot: Int, x: Float, y: Float): Boolean {
-        return if (isServerReady) {
-            sendCmd("M $slot ${x.toInt()} ${y.toInt()}")
-        } else {
-            false
+    val slotAllocator = PointerSlotAllocator()
+    private val activeLoopJobs = ConcurrentHashMap<String, Job>()
+    private val activeMacroJobs = ConcurrentHashMap<String, Job>()
+    private val activeTapJobs = ConcurrentHashMap<String, Job>()
+
+    @Volatile
+    private var lastErrorMessage: String? = null
+
+    @Volatile
+    private var onRippleListener: ((TouchRippleEvent) -> Unit)? = null
+
+    @Volatile
+    private var onErrorListener: ((String) -> Unit)? = null
+
+    private val sink: TouchInjectionSink = customSink ?: DaemonTouchInjectionSink(
+        privilegeManager = privilegeManager,
+        appApkPath = appApkPath,
+        onDaemonError = { msg ->
+            lastErrorMessage = msg
+            onErrorListener?.invoke(msg)
         }
+    )
+
+    val isServerReady: Boolean
+        get() = sink.isReady
+
+    val activeBackendLabel: String
+        get() = sink.backendLabel
+
+    val lastError: String?
+        get() = lastErrorMessage
+
+    val canInjectLive: Boolean
+        get() {
+            if (customSink != null) return true
+            val engine = privilegeManager.status.value.activeEngine
+            return engine == ActiveEngineState.ROOT_READY || engine == ActiveEngineState.SHIZUKU_READY
+        }
+
+    fun setRippleListener(listener: ((TouchRippleEvent) -> Unit)?) {
+        onRippleListener = listener
     }
 
-    fun pointerUp(slot: Int, x: Float, y: Float): Boolean {
-        return if (isServerReady) {
-            sendCmd("U $slot ${x.toInt()} ${y.toInt()}")
+    fun setErrorListener(listener: ((String) -> Unit)?) {
+        onErrorListener = listener
+    }
+
+    @Synchronized
+    fun startServer(): Boolean {
+        lastErrorMessage = null
+        return sink.start()
+    }
+
+    @Synchronized
+    fun stopServer() {
+        stopAll()
+        sink.stop()
+    }
+
+    fun activeSlotCount(): Int = slotAllocator.activeCount()
+
+    fun pointerDown(
+        ownerKey: String,
+        scopeType: PointerScope,
+        x: Float,
+        y: Float
+    ): Boolean {
+        val ptr = slotAllocator.acquire(ownerKey, scopeType, x, y) ?: run {
+            lastErrorMessage = "All 10 multitouch slots occupied."
+            onErrorListener?.invoke(lastErrorMessage!!)
+            return false
+        }
+        val ok = sendRaw("D ${ptr.slot} ${x.toInt()} ${y.toInt()}")
+        if (ok) {
+            emitRipple(ptr.slot, x, y, true)
         } else {
-            true
+            slotAllocator.release(ownerKey)
+        }
+        return ok
+    }
+
+    fun pointerMove(ownerKey: String, x: Float, y: Float): Boolean {
+        val ptr = slotAllocator.update(ownerKey, x, y) ?: return false
+        return sendRaw("M ${ptr.slot} ${x.toInt()} ${y.toInt()}")
+    }
+
+    fun pointerUp(ownerKey: String, x: Float? = null, y: Float? = null): Boolean {
+        val ptr = slotAllocator.release(ownerKey) ?: return true
+        val ux = (x ?: ptr.x).toInt()
+        val uy = (y ?: ptr.y).toInt()
+        emitRipple(ptr.slot, ux.toFloat(), uy.toFloat(), false)
+        return sendRaw("U ${ptr.slot} $ux $uy")
+    }
+
+    fun releaseScope(scopeType: PointerScope) {
+        val released = slotAllocator.releaseByScope(scopeType)
+        released.forEach { ptr ->
+            emitRipple(ptr.slot, ptr.x, ptr.y, false)
+            sendRaw("U ${ptr.slot} ${ptr.x.toInt()} ${ptr.y.toInt()}")
         }
     }
 
     fun releaseAllPointers() {
-        joyIsDown = false
-        viewIsDown = false
-        joyRampJob?.cancel()
-        joyRampJob = null
-        if (isServerReady) {
-            sendCmd("R")
+        val released = slotAllocator.releaseAll()
+        if (sink.isReady) {
+            released.forEach { ptr ->
+                emitRipple(ptr.slot, ptr.x, ptr.y, false)
+                sendRaw("U ${ptr.slot} ${ptr.x.toInt()} ${ptr.y.toInt()}")
+            }
+            sendRaw("R")
         }
     }
 
-    fun dispatchTap(xPx: Int, yPx: Int, slot: Int = 2): Boolean {
-        if (!isServerReady) {
-            return privilegeManager.executePrivilegedCommand("input tap $xPx $yPx")
-        }
-        val downOk = sendCmd("D $slot $xPx $yPx")
+    fun dispatchTap(ownerKey: String, xPx: Int, yPx: Int, holdMs: Long = 28L): Boolean {
+        if (!sink.isReady) return false
+        activeTapJobs.remove(ownerKey)?.cancel()
+        val downOk = pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())
         if (downOk) {
-            scope.launch {
-                delay(24L)
-                sendCmd("U $slot $xPx $yPx")
+            val safeHold = holdMs.coerceIn(10L, 250L)
+            activeTapJobs[ownerKey] = scope.launch {
+                try {
+                    delay(safeHold)
+                } finally {
+                    withContext(NonCancellable) {
+                        pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
+                        activeTapJobs.remove(ownerKey)
+                    }
+                }
             }
         }
         return downOk
     }
 
     fun dispatchSwipe(
+        ownerKey: String,
         x1: Int,
         y1: Int,
         x2: Int,
         y2: Int,
-        durationMs: Int,
-        slot: Int = SLOT_SWIPE
+        durationMs: Int
     ): Boolean {
-        val dur = durationMs.coerceIn(10, 2000)
-        if (!isServerReady) {
-            return privilegeManager.executePrivilegedCommand("input swipe $x1 $y1 $x2 $y2 $dur")
-        }
+        if (!sink.isReady) return false
+        val fullKey = "$OWNER_SWIPE_PREFIX$ownerKey"
+        activeMacroJobs.remove(fullKey)?.cancel()
+        val dur = durationMs.coerceIn(16, 2000)
         val steps = (dur / 10).coerceIn(2, 24)
         val stepDelay = (dur / steps).toLong().coerceAtLeast(4L)
-        scope.launch {
-            sendCmd("D $slot $x1 $y1")
-            for (i in 1..steps) {
-                val t = i.toFloat() / steps.toFloat()
-                val mx = (x1 + (x2 - x1) * t).toInt()
-                val my = (y1 + (y2 - y1) * t).toInt()
-                sendCmd("M $slot $mx $my")
-                delay(stepDelay)
+        activeMacroJobs[fullKey] = scope.launch {
+            try {
+                pointerDown(fullKey, PointerScope.SWIPE_MACRO, x1.toFloat(), y1.toFloat())
+                for (i in 1..steps) {
+                    if (!isActive) break
+                    val t = i.toFloat() / steps.toFloat()
+                    val mx = x1 + (x2 - x1) * t
+                    val my = y1 + (y2 - y1) * t
+                    pointerMove(fullKey, mx, my)
+                    delay(stepDelay)
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    pointerUp(fullKey, x2.toFloat(), y2.toFloat())
+                    activeMacroJobs.remove(fullKey)
+                }
             }
-            sendCmd("U $slot $x2 $y2")
         }
         return true
     }
 
+    /**
+     * Ordered synchronous joystick vector update (no racing coroutine ramps).
+     * Guarantees continuous hold with zero lift when shifting WASD directions.
+     */
     fun updateJoystickVector(
         cx: Float,
         cy: Float,
@@ -246,80 +379,33 @@ class InputDispatcher(
         ty: Float,
         active: Boolean,
         onInjection: () -> Unit = {}
-    ) {
-        joyRampJob?.cancel()
-        joyRampJob = null
-        fallbackJoyJob?.cancel()
-        fallbackJoyJob = null
-
+    ): Boolean {
         if (!active) {
-            if (isServerReady && joyIsDown) {
-                val ux = lastJoyX
-                val uy = lastJoyY
-                joyIsDown = false
-                sendCmd("U $SLOT_JOYSTICK ${ux.toInt()} ${uy.toInt()}")
-                onInjection()
-            } else {
-                joyIsDown = false
-            }
-            return
+            val ok = pointerUp(OWNER_JOYSTICK)
+            if (ok) onInjection()
+            return ok
         }
-
-        if (isServerReady) {
-            joyRampJob = scope.launch {
-                if (!joyIsDown) {
-                    joyIsDown = true
-                    lastJoyX = cx
-                    lastJoyY = cy
-                    if (sendCmd("D $SLOT_JOYSTICK ${cx.toInt()} ${cy.toInt()}")) onInjection()
-                    val midX = cx + (tx - cx) * 0.5f
-                    val midY = cy + (ty - cy) * 0.5f
-                    delay(6L)
-                    if (isActive && sendCmd("M $SLOT_JOYSTICK ${midX.toInt()} ${midY.toInt()}")) {
-                        lastJoyX = midX
-                        lastJoyY = midY
-                        onInjection()
-                    }
-                    delay(6L)
-                    if (isActive && sendCmd("M $SLOT_JOYSTICK ${tx.toInt()} ${ty.toInt()}")) {
-                        lastJoyX = tx
-                        lastJoyY = ty
-                        onInjection()
-                    }
-                } else {
-                    val sx = lastJoyX
-                    val sy = lastJoyY
-                    val midX = sx + (tx - sx) * 0.55f
-                    val midY = sy + (ty - sy) * 0.55f
-                    if (sendCmd("M $SLOT_JOYSTICK ${midX.toInt()} ${midY.toInt()}")) {
-                        lastJoyX = midX
-                        lastJoyY = midY
-                    }
-                    delay(5L)
-                    if (isActive && sendCmd("M $SLOT_JOYSTICK ${tx.toInt()} ${ty.toInt()}")) {
-                        lastJoyX = tx
-                        lastJoyY = ty
-                        onInjection()
-                    }
-                }
-            }
+        if (!sink.isReady) return false
+        val existing = slotAllocator.get(OWNER_JOYSTICK)
+        val ok = if (existing == null) {
+            // Engage at joystick center first, then slide to edge vector immediately.
+            val dOk = pointerDown(OWNER_JOYSTICK, PointerScope.JOYSTICK, cx, cy)
+            val mOk = if (dOk) pointerMove(OWNER_JOYSTICK, tx, ty) else false
+            dOk && mOk
         } else {
-            fallbackJoyJob = scope.launch {
-                privilegeManager.executePrivilegedCommand(
-                    "input swipe ${cx.toInt()} ${cy.toInt()} ${tx.toInt()} ${ty.toInt()} 65"
-                )
-                onInjection()
-                while (isActive) {
-                    privilegeManager.executePrivilegedCommand(
-                        "input swipe ${tx.toInt()} ${ty.toInt()} ${tx.toInt()} ${ty.toInt()} 190"
-                    )
-                    onInjection()
-                    delay(175L)
-                }
-            }
+            pointerMove(OWNER_JOYSTICK, tx, ty)
         }
+        if (ok) onInjection()
+        return ok
     }
 
+    fun resetJoystick() {
+        pointerUp(OWNER_JOYSTICK)
+    }
+
+    /**
+     * Ordered FPS View camera pointer update using dedicated Slot 1.
+     */
     fun updateViewDelta(
         anchorX: Float,
         anchorY: Float,
@@ -327,52 +413,35 @@ class InputDispatcher(
         endY: Float,
         needsReanchor: Boolean,
         onInjection: () -> Unit = {}
-    ) {
-        if (isServerReady) {
-            var ok = false
-            if (!viewIsDown) {
-                viewIsDown = true
-                sendCmd("D $SLOT_VIEW ${anchorX.toInt()} ${anchorY.toInt()}")
-                ok = sendCmd("M $SLOT_VIEW ${endX.toInt()} ${endY.toInt()}")
-            } else if (needsReanchor) {
-                sendCmd("U $SLOT_VIEW ${lastViewX.toInt()} ${lastViewY.toInt()}")
-                sendCmd("D $SLOT_VIEW ${anchorX.toInt()} ${anchorY.toInt()}")
-                ok = sendCmd("M $SLOT_VIEW ${endX.toInt()} ${endY.toInt()}")
-            } else {
-                ok = sendCmd("M $SLOT_VIEW ${endX.toInt()} ${endY.toInt()}")
-            }
-            lastViewX = endX
-            lastViewY = endY
-            if (ok) onInjection()
+    ): Boolean {
+        if (!sink.isReady) return false
+        val existing = slotAllocator.get(OWNER_VIEW)
+        val ok = if (existing == null) {
+            val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
+            val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
+            dOk && mOk
+        } else if (needsReanchor) {
+            pointerUp(OWNER_VIEW)
+            val dOk = pointerDown(OWNER_VIEW, PointerScope.VIEW_CAMERA, anchorX, anchorY)
+            val mOk = if (dOk) pointerMove(OWNER_VIEW, endX, endY) else false
+            dOk && mOk
         } else {
-            val sx = if (needsReanchor) anchorX.toInt() else lastViewX.toInt().takeIf { it > 0 } ?: anchorX.toInt()
-            val sy = if (needsReanchor) anchorY.toInt() else lastViewY.toInt().takeIf { it > 0 } ?: anchorY.toInt()
-            lastViewX = endX
-            lastViewY = endY
-            if (privilegeManager.executePrivilegedCommand("input swipe $sx $sy ${endX.toInt()} ${endY.toInt()} 14")) {
-                onInjection()
-            }
+            pointerMove(OWNER_VIEW, endX, endY)
         }
+        if (ok) onInjection()
+        return ok
     }
 
     fun releaseViewPointer() {
-        if (viewIsDown) {
-            val ux = lastViewX
-            val uy = lastViewY
-            viewIsDown = false
-            if (isServerReady) {
-                sendCmd("U $SLOT_VIEW ${ux.toInt()} ${uy.toInt()}")
-            }
-        }
+        pointerUp(OWNER_VIEW)
     }
 
     fun stopJoystick() {
-        updateJoystickVector(0f, 0f, 0f, 0f, active = false)
+        pointerUp(OWNER_JOYSTICK)
     }
 
     fun startLoopTap(
-        nodeKey: Long,
-        slot: Int,
+        ownerKey: String,
         xPx: Int,
         yPx: Int,
         intervalMs: Int,
@@ -380,79 +449,111 @@ class InputDispatcher(
         maxDurationMs: Int,
         onInjection: () -> Unit = {}
     ) {
-        stopLoopTap(nodeKey)
+        stopLoopTap(ownerKey)
+        if (!sink.isReady) return
         val safeInterval = intervalMs.coerceIn(20, 2000).toLong()
         val safeTapLen = tapDurationMs.coerceIn(10, 500).toLong()
         val startTime = System.currentTimeMillis()
-        activeLoopJobs[nodeKey] = scope.launch {
-            while (isActive) {
-                if (maxDurationMs > 0 && System.currentTimeMillis() - startTime >= maxDurationMs) {
-                    break
-                }
-                if (isServerReady) {
-                    if (sendCmd("D $slot $xPx $yPx")) onInjection()
-                    delay(safeTapLen)
-                    sendCmd("U $slot $xPx $yPx")
-                } else {
-                    val ok = if (safeTapLen > 25) {
-                        privilegeManager.executePrivilegedCommand("input swipe $xPx $yPx $xPx $yPx $safeTapLen")
-                    } else {
-                        privilegeManager.executePrivilegedCommand("input tap $xPx $yPx")
+        activeLoopJobs[ownerKey] = scope.launch {
+            try {
+                while (isActive) {
+                    if (maxDurationMs > 0 && System.currentTimeMillis() - startTime >= maxDurationMs) {
+                        break
                     }
-                    if (ok) onInjection()
+                    if (pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
+                        onInjection()
+                    }
+                    try {
+                        delay(safeTapLen)
+                    } finally {
+                        withContext(NonCancellable) {
+                            pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
+                        }
+                    }
+                    delay((safeInterval - safeTapLen).coerceAtLeast(10L))
                 }
-                delay((safeInterval - safeTapLen).coerceAtLeast(10L))
+            } finally {
+                withContext(NonCancellable) {
+                    pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
+                    activeLoopJobs.remove(ownerKey)
+                }
             }
         }
     }
 
-    fun stopLoopTap(nodeKey: Long) {
-        activeLoopJobs.remove(nodeKey)?.cancel()
+    fun stopLoopTap(ownerKey: String) {
+        activeLoopJobs.remove(ownerKey)?.cancel()
+        pointerUp(ownerKey)
+    }
+
+    fun stopMacro(ownerKey: String) {
+        val fullKey = "$OWNER_MACRO_PREFIX$ownerKey"
+        activeMacroJobs.remove(fullKey)?.cancel()
+        pointerUp(fullKey)
     }
 
     fun stopAll() {
-        joyRampJob?.cancel()
-        joyRampJob = null
-        fallbackJoyJob?.cancel()
-        fallbackJoyJob = null
         activeLoopJobs.values.forEach { it.cancel() }
         activeLoopJobs.clear()
+        activeMacroJobs.values.forEach { it.cancel() }
+        activeMacroJobs.clear()
+        activeTapJobs.values.forEach { it.cancel() }
+        activeTapJobs.clear()
         releaseAllPointers()
     }
 
     fun executeMacro(
+        ownerKey: String,
         stepsJson: String,
         screenWidth: Int,
         screenHeight: Int,
         onInjection: () -> Unit = {}
-    ) {
+    ): Boolean {
+        if (!sink.isReady) return false
         val steps = parseMacroSteps(stepsJson)
-        if (steps.isEmpty()) return
-        scope.launch {
-            for (step in steps) {
-                when (step.type.uppercase()) {
-                    "DELAY" -> delay(step.durationMs.toLong().coerceIn(5L, 5000L))
-                    "SWIPE" -> {
-                        if (dispatchSwipe(
-                                (step.xRatio * screenWidth).toInt(),
-                                (step.yRatio * screenHeight).toInt(),
-                                (step.endXRatio * screenWidth).toInt(),
-                                (step.endYRatio * screenHeight).toInt(),
-                                step.durationMs
-                            )
-                        ) onInjection()
+        if (steps.isEmpty()) return false
+        val fullKey = "$OWNER_MACRO_PREFIX$ownerKey"
+        stopMacro(ownerKey)
+        activeMacroJobs[fullKey] = scope.launch {
+            try {
+                for (step in steps) {
+                    if (!isActive) break
+                    when (step.type.uppercase()) {
+                        "DELAY" -> delay(step.durationMs.toLong().coerceIn(5L, 5000L))
+                        "SWIPE" -> {
+                            val sx = (step.xRatio * screenWidth)
+                            val sy = (step.yRatio * screenHeight)
+                            val ex = (step.endXRatio * screenWidth)
+                            val ey = (step.endYRatio * screenHeight)
+                            val dur = step.durationMs.coerceIn(16, 2000)
+                            val segs = (dur / 10).coerceIn(2, 20)
+                            val segDelay = (dur / segs).toLong().coerceAtLeast(4L)
+                            if (pointerDown(fullKey, PointerScope.SWIPE_MACRO, sx, sy)) onInjection()
+                            for (i in 1..segs) {
+                                if (!isActive) break
+                                val t = i.toFloat() / segs.toFloat()
+                                pointerMove(fullKey, sx + (ex - sx) * t, sy + (ey - sy) * t)
+                                delay(segDelay)
+                            }
+                            pointerUp(fullKey, ex, ey)
+                        }
+                        else -> {
+                            val tx = (step.xRatio * screenWidth)
+                            val ty = (step.yRatio * screenHeight)
+                            if (pointerDown(fullKey, PointerScope.SWIPE_MACRO, tx, ty)) onInjection()
+                            delay(step.durationMs.toLong().coerceIn(10L, 300L))
+                            pointerUp(fullKey, tx, ty)
+                        }
                     }
-                    else -> {
-                        if (dispatchTap(
-                                (step.xRatio * screenWidth).toInt(),
-                                (step.yRatio * screenHeight).toInt()
-                            )
-                        ) onInjection()
-                        if (step.durationMs > 0) delay(step.durationMs.toLong().coerceAtMost(300L))
-                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    pointerUp(fullKey)
+                    activeMacroJobs.remove(fullKey)
                 }
             }
         }
+        return true
     }
 
     fun parseMacroSteps(json: String): List<MacroStep> {
@@ -474,5 +575,27 @@ class InputDispatcher(
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun sendRaw(cmd: String): Boolean {
+        val ok = sink.send(cmd)
+        if (!ok) {
+            val msg = lastErrorMessage ?: "Touch injection failed ($cmd)."
+            lastErrorMessage = msg
+            onErrorListener?.invoke(msg)
+        }
+        return ok
+    }
+
+    private fun emitRipple(slot: Int, x: Float, y: Float, isDown: Boolean) {
+        onRippleListener?.invoke(
+            TouchRippleEvent(
+                slot = slot,
+                xPx = x,
+                yPx = y,
+                isDown = isDown,
+                timestampMs = System.currentTimeMillis()
+            )
+        )
     }
 }

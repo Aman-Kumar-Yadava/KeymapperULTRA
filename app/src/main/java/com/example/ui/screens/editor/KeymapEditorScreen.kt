@@ -207,6 +207,26 @@ fun KeymapEditorScreen(
                     drawLine(colorForNodeTag(n.colorTag).copy(alpha = 0.85f), start, end, 4f)
                     drawCircle(colorForNodeTag(n.colorTag), 8f, end)
                 }
+                if (n.componentType == ComponentType.FPS_VIEW && n.customViewFrame) {
+                    val left = n.viewFrameLeft * size.width
+                    val top = n.viewFrameTop * size.height
+                    val right = n.viewFrameRight * size.width
+                    val bottom = n.viewFrameBottom * size.height
+                    drawRect(
+                        color = KfCyanAccent.copy(alpha = 0.10f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(10f), (bottom - top).coerceAtLeast(10f))
+                    )
+                    drawRect(
+                        color = KfCyanAccent.copy(alpha = 0.72f),
+                        topLeft = Offset(left, top),
+                        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(10f), (bottom - top).coerceAtLeast(10f)),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 2.5f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                        )
+                    )
+                }
             }
         }
 
@@ -253,7 +273,11 @@ fun KeymapEditorScreen(
                     node = node,
                     isSelected = isSelected,
                     isRippling = isRippling,
-                    opacity = if (isSelected || isRippling) 1f else state.overlayOpacity,
+                    opacity = when {
+                        !node.enabled -> 0.34f
+                        isSelected || isRippling -> 1f
+                        else -> (state.overlayOpacity * node.nodeOpacity).coerceIn(0.15f, 1.0f)
+                    },
                     modifier = Modifier
                         .offset { IntOffset(posX, posY) }
                         .size(diameterDp)

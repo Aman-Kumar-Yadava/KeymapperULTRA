@@ -17,13 +17,15 @@ import java.lang.reflect.Method
  *
  * Runs with UID 0 (root) or UID 2000 (shell), both holding INJECT_EVENTS permission.
  * Injects real simultaneous multi-touch MotionEvents (up to 10 pointers) directly through
- * InputManagerGlobal / InputManager with sub-millisecond latency — no `input swipe` spawning.
+ * InputManagerGlobal / InputManager with sub-millisecond latency.
  *
  * Protocol (stdin, one line per event):
  *   D <slot 0..9> <x> <y>   -> Pointer down (ACTION_DOWN or ACTION_POINTER_DOWN)
  *   M <slot 0..9> <x> <y>   -> Pointer move (ACTION_MOVE preserving all active pointers)
  *   U <slot 0..9> <x> <y>   -> Pointer up   (ACTION_UP or ACTION_POINTER_UP)
  *   R                       -> Release all active pointers cleanly
+ *   P                       -> Health ping -> prints "PONG <activeCount>"
+ *   C                       -> Capability query -> prints "CAP:MULTITOUCH_10"
  *   Q                       -> Release all and exit
  */
 object TouchInjectorServer {
@@ -38,6 +40,7 @@ object TouchInjectorServer {
 
     private var inputManagerInstance: Any? = null
     private var injectMethod: Method? = null
+    private var consecutiveFailures = 0
 
     @JvmStatic
     fun main(args: Array<String>) {
@@ -68,23 +71,33 @@ object TouchInjectorServer {
                     val slot = parts[1].toIntOrNull() ?: continue
                     val x = parts[2].toFloatOrNull() ?: continue
                     val y = parts[3].toFloatOrNull() ?: continue
-                    handleDown(slot, x, y)
+                    if (slot in 0 until MAX_SLOTS && x.isFinite() && y.isFinite()) {
+                        handleDown(slot, x, y)
+                    }
                 }
                 "M" -> if (parts.size >= 4) {
                     val slot = parts[1].toIntOrNull() ?: continue
                     val x = parts[2].toFloatOrNull() ?: continue
                     val y = parts[3].toFloatOrNull() ?: continue
-                    handleMove(slot, x, y)
+                    if (slot in 0 until MAX_SLOTS && x.isFinite() && y.isFinite()) {
+                        handleMove(slot, x, y)
+                    }
                 }
                 "U" -> if (parts.size >= 4) {
                     val slot = parts[1].toIntOrNull() ?: continue
                     val x = parts[2].toFloatOrNull() ?: continue
                     val y = parts[3].toFloatOrNull() ?: continue
-                    handleUp(slot, x, y)
+                    if (slot in 0 until MAX_SLOTS && x.isFinite() && y.isFinite()) {
+                        handleUp(slot, x, y)
+                    }
                 }
                 "R" -> releaseAll()
                 "P" -> {
-                    println("PONG")
+                    println("PONG ${activeCount()}")
+                    System.out.flush()
+                }
+                "C" -> {
+                    println("CAP:MULTITOUCH_10")
                     System.out.flush()
                 }
                 "Q" -> {
@@ -139,7 +152,6 @@ object TouchInjectorServer {
     }
 
     private fun handleDown(slot: Int, x: Float, y: Float) {
-        if (slot !in 0 until MAX_SLOTS) return
         coordX[slot] = x
         coordY[slot] = y
         val now = SystemClock.uptimeMillis()
@@ -163,7 +175,6 @@ object TouchInjectorServer {
     }
 
     private fun handleMove(slot: Int, x: Float, y: Float) {
-        if (slot !in 0 until MAX_SLOTS) return
         coordX[slot] = x
         coordY[slot] = y
         val now = SystemClock.uptimeMillis()
@@ -175,7 +186,7 @@ object TouchInjectorServer {
     }
 
     private fun handleUp(slot: Int, x: Float, y: Float) {
-        if (slot !in 0 until MAX_SLOTS || !active[slot]) return
+        if (!active[slot]) return
         coordX[slot] = x
         coordY[slot] = y
         val now = SystemClock.uptimeMillis()
@@ -246,9 +257,23 @@ object TouchInjectorServer {
             InputDevice.SOURCE_TOUCHSCREEN,
             0
         )
-        runCatching {
-            method.invoke(im, event, INJECT_INPUT_EVENT_MODE_ASYNC)
-        }
+        val ok = runCatching {
+            val result = method.invoke(im, event, INJECT_INPUT_EVENT_MODE_ASYNC)
+            result != false
+        }.onFailure { err ->
+            println("ERR:INJECT_EXCEPTION:${err.javaClass.simpleName}")
+            System.out.flush()
+        }.getOrDefault(false)
         event.recycle()
+
+        if (!ok) {
+            consecutiveFailures++
+            if (consecutiveFailures == 1 || consecutiveFailures % 20 == 0) {
+                println("ERR:INJECT_REJECTED:$consecutiveFailures")
+                System.out.flush()
+            }
+        } else {
+            consecutiveFailures = 0
+        }
     }
 }

@@ -32,6 +32,8 @@ class SettingsDataStore(private val context: Context) {
         val MOUSE_TOGGLE_CODE = intPreferencesKey("mouse_toggle_key_code")
         val MOUSE_TOGGLE_LABEL = stringPreferencesKey("mouse_toggle_key_label")
         val ENABLE_EVDEV_CAPTURE = booleanPreferencesKey("enable_evdev_capture")
+        val PREFERRED_KB = stringPreferencesKey("preferred_keyboard_descriptor")
+        val PREFERRED_MOUSE = stringPreferencesKey("preferred_mouse_descriptor")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.dataStore.data.map { prefs ->
@@ -49,7 +51,9 @@ class SettingsDataStore(private val context: Context) {
             hideMousePointerInViewMode = prefs[Keys.HIDE_POINTER_VIEW_MODE] ?: true,
             mouseModeToggleHotkeyCode = prefs[Keys.MOUSE_TOGGLE_CODE] ?: KeyLabelMapper.CODE_MOUSE_MIDDLE,
             mouseModeToggleHotkeyLabel = prefs[Keys.MOUSE_TOGGLE_LABEL] ?: "Mouse-M",
-            enableEvdevCapture = prefs[Keys.ENABLE_EVDEV_CAPTURE] ?: true
+            enableEvdevCapture = prefs[Keys.ENABLE_EVDEV_CAPTURE] ?: true,
+            preferredKeyboardDescriptor = prefs[Keys.PREFERRED_KB] ?: "",
+            preferredMouseDescriptor = prefs[Keys.PREFERRED_MOUSE] ?: ""
         )
     }
 
@@ -98,5 +102,13 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setEnableEvdevCapture(enabled: Boolean) {
         context.dataStore.edit { it[Keys.ENABLE_EVDEV_CAPTURE] = enabled }
+    }
+
+    suspend fun setPreferredKeyboard(descriptor: String) {
+        context.dataStore.edit { it[Keys.PREFERRED_KB] = descriptor }
+    }
+
+    suspend fun setPreferredMouse(descriptor: String) {
+        context.dataStore.edit { it[Keys.PREFERRED_MOUSE] = descriptor }
     }
 }

@@ -268,8 +268,29 @@ class PrivilegeManager(private val context: Context) {
     }
 
     /**
-     * Executes a shell command (e.g. `input tap X Y` or `input swipe ...`) over a persistent
-     * low-latency Root or Shizuku shell pipe.
+     * Queries Linux input node paths and names via `getevent -p` without hardcoded IDs.
+     */
+    fun probeEvdevDevices(): String? {
+        return readPrivilegedCommandOutput("getevent -p", timeoutMs = 2000L)
+    }
+
+    /**
+     * Honestly reports whether exclusive mouse grabbing (to suppress OS cursor while
+     * keeping the fullscreen game focused) is available on the active privilege backend.
+     * Note: Shizuku (UID 2000) is blocked by SELinux from exclusive cursor suppression on
+     * most modern Android ROMs, so we warn honestly rather than faking pointer hiding.
+     */
+    fun evaluatePointerGrabStatus(hidePointerRequested: Boolean): com.example.data.model.PointerGrabStatus {
+        if (!hidePointerRequested) return com.example.data.model.PointerGrabStatus.DISABLED_BY_USER
+        return when (_status.value.activeEngine) {
+            ActiveEngineState.ROOT_READY -> com.example.data.model.PointerGrabStatus.ACTIVE_ROOT_GRAB
+            ActiveEngineState.SHIZUKU_READY -> com.example.data.model.PointerGrabStatus.UNAVAILABLE_SHIZUKU
+            else -> com.example.data.model.PointerGrabStatus.UNAVAILABLE_PERMISSION
+        }
+    }
+
+    /**
+     * Executes a shell command over a persistent Root or Shizuku shell pipe.
      */
     @Synchronized
     fun executePrivilegedCommand(command: String): Boolean {

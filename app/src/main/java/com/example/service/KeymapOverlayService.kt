@@ -40,8 +40,13 @@ import com.example.data.model.ComponentType
 import com.example.data.model.KeyNode
 import com.example.data.model.MouseControlMode
 import com.example.data.model.NodeColorTag
+import com.example.data.model.PointerGrabStatus
 import com.example.data.model.TouchBehaviorType
+import com.example.data.model.TouchRippleEvent
 import com.example.engine.KeyLabelMapper
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -113,6 +118,7 @@ class KeymapOverlayService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var quickMenuView: View? = null
     private var hudOverlayView: FrameLayout? = null
+    private var rippleOverlayView: FrameLayout? = null
     private var crosshairView: View? = null
     private var editOverlayView: FrameLayout? = null
 
@@ -120,11 +126,16 @@ class KeymapOverlayService : Service() {
     private var currentGameName: String = "Game"
     private var currentGamePkg: String = ""
     private var overlayOpacity: Float = 0.72f
+    private var bubbleSizeDp: Float = 48f
     private var showLabels: Boolean = true
     private var hidePointerInViewMode: Boolean = true
+    private var highPollingMode: Boolean = true
+    private var hapticsEnabled: Boolean = true
+    private var showTouchRipples: Boolean = true
     private var toggleModeKeyCode: Int = KeyLabelMapper.CODE_MOUSE_MIDDLE
     private var toggleModeKeyLabel: String = "Mouse-M"
-    private var currentMouseMode: MouseControlMode = MouseControlMode.VIEW_HIDDEN
+    // Launch in Cursor Mode by default per user preference
+    private var currentMouseMode: MouseControlMode = MouseControlMode.CURSOR_VISIBLE
     private var isEditMode: Boolean = false
     private var isTargetAppVisible: Boolean = false
     private var launchGraceUntilMs: Long = 0L
@@ -250,13 +261,14 @@ class KeymapOverlayService : Service() {
         serviceScope.launch {
             val prefs = app.container.settingsStore.preferencesFlow.first()
             hidePointerInViewMode = prefs.hideMousePointerInViewMode
+            highPollingMode = prefs.highPollingMode
+            hapticsEnabled = prefs.hapticsEnabled
+            showTouchRipples = prefs.showTouchRipples
+            bubbleSizeDp = prefs.bubbleSizeDp.coerceIn(48f, 68f)
             toggleModeKeyCode = prefs.mouseModeToggleHotkeyCode
             toggleModeKeyLabel = prefs.mouseModeToggleHotkeyLabel
-            currentMouseMode = if (hidePointerInViewMode) {
-                MouseControlMode.VIEW_HIDDEN
-            } else {
-                MouseControlMode.CURSOR_VISIBLE
-            }
+            // Always start a newly launched game in Cursor Mode; user toggles via hotkey or bubble.
+            currentMouseMode = MouseControlMode.CURSOR_VISIBLE
 
             val profile = if (currentProfileId > 0L) {
                 app.container.repository.getProfileWithNodes(currentProfileId)
@@ -265,6 +277,20 @@ class KeymapOverlayService : Service() {
                 workingNodes = profile.nodes.toMutableList()
                 overlayOpacity = profile.overlayOpacity
                 showLabels = profile.showKeyLabels
+            }
+
+            // Apply preferred peripheral filters if configured
+            val kbPath = prefs.preferredKeyboardDescriptor
+                .takeIf { it.isNotBlank() }
+                ?.let { app.container.deviceRegistry.findBestKeyboard(it)?.evdevPath }
+            val mousePath = prefs.preferredMouseDescriptor
+                .takeIf { it.isNotBlank() }
+                ?.let { app.container.deviceRegistry.findBestMouse(it)?.evdevPath }
+            app.container.inputBridge.updateDeviceFilters(kbPath, mousePath)
+            app.container.inputDispatcher.setRippleListener { ripple ->
+                if (showTouchRipples && isTargetAppVisible && !isEditMode && ripple.isDown) {
+                    serviceScope.launch { spawnRipple(ripple) }
+                }
             }
 
             syncInputBridge()
@@ -276,6 +302,7 @@ class KeymapOverlayService : Service() {
 
             if (isTargetAppVisible) {
                 showHudOverlay()
+                ensureRippleOverlay()
                 showFloatingBubble()
                 applyMouseMode(currentMouseMode)
             }
@@ -353,6 +380,8 @@ class KeymapOverlayService : Service() {
         quickMenuView = null
         removeViewSafe(hudOverlayView)
         hudOverlayView = null
+        removeViewSafe(rippleOverlayView)
+        rippleOverlayView = null
         removeViewSafe(crosshairView)
         crosshairView = null
         removeViewSafe(editOverlayView)
@@ -379,7 +408,9 @@ class KeymapOverlayService : Service() {
             newNodes = workingNodes.toList(),
             width = w,
             height = h,
-            toggleKeyCode = toggleModeKeyCode
+            toggleKeyCode = toggleModeKeyCode,
+            hidePointerInViewMode = hidePointerInViewMode,
+            highPollingMode = highPollingMode
         )
     }
 
@@ -390,12 +421,76 @@ class KeymapOverlayService : Service() {
      */
     private fun applyMouseMode(mode: MouseControlMode) {
         currentMouseMode = mode
-        if (isTargetAppVisible && mode == MouseControlMode.VIEW_HIDDEN && hidePointerInViewMode && !isEditMode) {
+        triggerHapticTick()
+        updateBubbleAppearance()
+        if (isTargetAppVisible && mode == MouseControlMode.VIEW_LOCKED && !isEditMode) {
             showCenterCrosshair()
         } else {
             removeViewSafe(crosshairView)
             crosshairView = null
         }
+        val diag = app.container.inputBridge.diagnostics.value
+        val warnSuffix = if (diag.grabStatus.isWarning && mode == MouseControlMode.VIEW_LOCKED) " • ⚠ Grab blocked" else ""
+        updateNotification("${mode.label}$warnSuffix • $toggleModeKeyLabel toggles mode")
+    }
+
+    private fun triggerHapticTick() {
+        if (!hapticsEnabled) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createOneShot(18L, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(18L)
+                }
+            }
+        }
+    }
+
+    private fun ensureRippleOverlay() {
+        if (!showTouchRipples || rippleOverlayView != null) return
+        val container = FrameLayout(this)
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        rippleOverlayView = container
+        runCatching { windowManager.addView(container, params) }
+    }
+
+    private fun spawnRipple(event: TouchRippleEvent) {
+        val layer = rippleOverlayView ?: return
+        val ringSize = dp(34f)
+        val ring = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#3338BDF8"))
+                setStroke(dp(2f), Color.parseColor("#CC38BDF8"))
+            }
+        }
+        val lp = FrameLayout.LayoutParams(ringSize, ringSize).apply {
+            leftMargin = (event.xPx - ringSize / 2f).toInt()
+            topMargin = (event.yPx - ringSize / 2f).toInt()
+        }
+        layer.addView(ring, lp)
+        ring.animate()
+            .scaleX(1.6f)
+            .scaleY(1.6f)
+            .alpha(0f)
+            .setDuration(220L)
+            .withEndAction { layer.removeView(ring) }
+            .start()
     }
 
     private fun showCenterCrosshair() {
@@ -459,7 +554,9 @@ class KeymapOverlayService : Service() {
             val h = root.height.coerceAtLeast(rh)
             root.removeAllViews()
             workingNodes.forEach { node ->
+                if (!node.enabled) return@forEach
                 val chip = createKeyNodeView(node, interactive = false)
+                chip.alpha = node.nodeOpacity.coerceIn(0.15f, 1.0f)
                 val sizePx = dp(node.radiusDp * 2f)
                 val lp = FrameLayout.LayoutParams(sizePx, sizePx)
                 lp.leftMargin = (node.xRatio * w - sizePx / 2f).toInt().coerceIn(0, (w - sizePx).coerceAtLeast(0))
@@ -475,13 +572,13 @@ class KeymapOverlayService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun showFloatingBubble() {
         if (bubbleView != null || !isTargetAppVisible) return
-        val sizePx = dp(48f)
+        val sizePx = dp(bubbleSizeDp.coerceIn(48f, 68f))
         val bubble = FrameLayout(this).apply {
             contentDescription = getString(R.string.cd_floating_bubble)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#E61A224F"))
-                setStroke(dp(2f), Color.parseColor("#FF38BDF8"))
+                setStroke(dp(2.5f), modeStrokeColor())
             }
             elevation = dp(6f).toFloat()
             val icon = ImageView(this@KeymapOverlayService).apply {
@@ -549,6 +646,25 @@ class KeymapOverlayService : Service() {
         runCatching { windowManager.addView(bubble, params) }
     }
 
+    private fun modeStrokeColor(): Int {
+        val diag = app.container.inputBridge.diagnostics.value
+        return when {
+            currentMouseMode == MouseControlMode.VIEW_LOCKED && diag.grabStatus.isWarning -> Color.parseColor("#FFF59E0B")
+            currentMouseMode == MouseControlMode.VIEW_LOCKED -> Color.parseColor("#FF38BDF8")
+            currentMouseMode == MouseControlMode.MOUSE_PICK -> Color.parseColor("#FF10B981")
+            else -> Color.parseColor("#FF7B88FF")
+        }
+    }
+
+    private fun updateBubbleAppearance() {
+        val bubble = bubbleView as? FrameLayout ?: return
+        bubble.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#E61A224F"))
+            setStroke(dp(2.5f), modeStrokeColor())
+        }
+    }
+
     private fun toggleQuickMenu() {
         if (quickMenuView != null) {
             removeViewSafe(quickMenuView)
@@ -575,12 +691,19 @@ class KeymapOverlayService : Service() {
         panel.addView(title)
 
         val statusTv = TextView(this).apply {
-            val statusColor = if (isTargetAppVisible && diag.isCapturing) "#FF10B981" else "#FFF59E0B"
+            val statusColor = when {
+                diag.grabStatus.isWarning && currentMouseMode == MouseControlMode.VIEW_LOCKED -> "#FFF59E0B"
+                isTargetAppVisible && diag.isMultiTouchReady -> "#FF10B981"
+                else -> "#FFF59E0B"
+            }
             setTextColor(Color.parseColor(statusColor))
             textSize = 11f
             setPadding(0, dp(3f), 0, dp(6f))
             val fgState = if (isTargetAppVisible) "Active" else "Paused"
-            text = "Game: $fgState • ${diag.backendName} • In:${diag.eventsCaptured} Out:${diag.injectionsSent}\n${diag.lastRawEvent}"
+            val kbTag = if (diag.keyboardConnected) "KB✓" else "KB–"
+            val msTag = if (diag.mouseConnected) "MS✓" else "MS–"
+            val warnLine = diag.grabWarning?.let { "\n⚠ $it" }.orEmpty()
+            text = "$fgState • ${diag.backendName} • $kbTag $msTag\nSlots:${diag.activeSlots} In:${diag.eventsCaptured} Out:${diag.injectionsSent} Drop:${diag.synDroppedCount}$warnLine"
         }
         panel.addView(statusTv)
 
@@ -602,18 +725,21 @@ class KeymapOverlayService : Service() {
                     onClick()
                 }
             }
-            val lp = LinearLayout.LayoutParams(dp(236f), LinearLayout.LayoutParams.WRAP_CONTENT)
+            val lp = LinearLayout.LayoutParams(dp(248f), LinearLayout.LayoutParams.WRAP_CONTENT)
             lp.topMargin = dp(6f)
             panel.addView(tv, lp)
         }
 
-        val modeLabel = if (currentMouseMode == MouseControlMode.VIEW_HIDDEN) {
-            "Mode: VIEW (Pointer Hidden) → Cursor"
-        } else {
-            "Mode: CURSOR (Visible) → View Aim"
+        val modeLabel = when (currentMouseMode) {
+            MouseControlMode.VIEW_LOCKED -> "Mode: FPS VIEW → Switch to Cursor"
+            MouseControlMode.MOUSE_PICK -> "Mode: MOUSE PICK → Switch to View"
+            MouseControlMode.CURSOR_VISIBLE -> "Mode: CURSOR → Enter FPS View"
         }
         addMenuBtn(modeLabel, "#FF0E7490") {
-            app.container.inputBridge.toggleMouseMode()
+            app.container.inputBridge.toggleMouseMode(bypassDebounce = true)
+        }
+        addMenuBtn("Reset Aim Anchor / Release Pointers") {
+            app.container.inputBridge.safeReleaseAllPointers()
         }
         addMenuBtn("Edit Mapping Overlay", "#FF4F5BFF") { enterEditMode() }
         addMenuBtn(if (diag.isCapturing) "Restart Input Bridge" else "Start Input Bridge") {
@@ -903,6 +1029,11 @@ class KeymapOverlayService : Service() {
                     onChanged()
                     showNodeSettingsSheet(index, onChanged)
                 }
+            }
+            addRowBtn("Enabled: ${if (node.enabled) "ON" else "OFF"} (Tap to toggle)", if (node.enabled) "#FF065F46" else "#FF334155") {
+                workingNodes[index] = node.copy(enabled = !node.enabled)
+                onChanged()
+                showNodeSettingsSheet(index, onChanged)
             }
             addRowBtn("Delete Button", "#FFDC2626") {
                 if (index in workingNodes.indices) workingNodes.removeAt(index)
@@ -1277,6 +1408,7 @@ class KeymapOverlayService : Service() {
         _isRunning.value = false
         _activeGameName.value = ""
         app.container.onMouseModeCallback = null
+        app.container.inputDispatcher.setRippleListener(null)
         app.container.inputBridge.stopCapture()
         hideAllGameOverlays()
         serviceScope.cancel()

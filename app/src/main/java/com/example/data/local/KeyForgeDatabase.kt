@@ -5,19 +5,42 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+
 @Database(
     entities = [
         GameEntryEntity::class,
         KeymapProfileEntity::class,
         KeyNodeEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class KeyForgeDatabase : RoomDatabase() {
     abstract fun keyForgeDao(): KeyForgeDao
 
     companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN loopIntervalMs INTEGER NOT NULL DEFAULT 80")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN loopTapDurationMs INTEGER NOT NULL DEFAULT 35")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN loopMaxDurationMs INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN nodeOpacity REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN mouseAcceleration REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN viewFrameLeft REAL NOT NULL DEFAULT 0.53")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN viewFrameTop REAL NOT NULL DEFAULT 0.14")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN viewFrameRight REAL NOT NULL DEFAULT 0.95")
+                db.execSQL("ALTER TABLE key_nodes ADD COLUMN viewFrameBottom REAL NOT NULL DEFAULT 0.86")
+            }
+        }
+
         @Volatile
         private var INSTANCE: KeyForgeDatabase? = null
 
@@ -28,7 +51,7 @@ abstract class KeyForgeDatabase : RoomDatabase() {
                     KeyForgeDatabase::class.java,
                     "keyforge_local.db"
                 )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
