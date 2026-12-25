@@ -292,6 +292,7 @@ internal fun ConfigInfoCard(title: String, body: String, accent: Color = KfCyanA
 @Composable
 fun HotkeyCaptureDialog(
     title: String,
+    allowMouseMove: Boolean = true,
     onPicked: (Int, String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -312,13 +313,16 @@ fun HotkeyCaptureDialog(
         runCatching { focusRequester.requestFocus() }
     }
 
-    DisposableEffect(app) {
+    DisposableEffect(app, allowMouseMove) {
         val bridge = app?.container?.inputBridge
-        bridge?.setNextInputCaptureListener { code, label ->
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                deliverCapture(code, label)
-            }
-        }
+        bridge?.setNextInputCaptureListener(
+            listener = { code, label ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    deliverCapture(code, label)
+                }
+            },
+            allowMouseMove = allowMouseMove
+        )
         onDispose {
             bridge?.setNextInputCaptureListener(null)
         }
@@ -387,7 +391,7 @@ fun HotkeyCaptureDialog(
                                             break
                                         }
                                     }
-                                    PointerEventType.Move -> {
+                                    PointerEventType.Move -> if (allowMouseMove) {
                                         val mouseChange = event.changes.firstOrNull { it.type == PointerType.Mouse }
                                         val pos = mouseChange?.position
                                         if (pos != null) {
@@ -422,7 +426,11 @@ fun HotkeyCaptureDialog(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Press ANY keyboard key, click or scroll mouse,\nor move mouse — it binds automatically.",
+                        text = if (allowMouseMove) {
+                            "Press ANY keyboard key, click or scroll mouse,\nor move mouse — it binds automatically."
+                        } else {
+                            "Press ANY keyboard key, click mouse button,\nor scroll wheel — saves immediately."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = KfTextPrimary.copy(alpha = 0.85f),
                         textAlign = TextAlign.Center

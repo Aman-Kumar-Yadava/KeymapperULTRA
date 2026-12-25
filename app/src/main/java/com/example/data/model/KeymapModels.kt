@@ -29,7 +29,8 @@ enum class TouchBehaviorType(val label: String, val help: String) {
     PRESS("Press", "Holds the screen touch down for as long as the key is pressed."),
     LOOP_TAP("Loop Tap", "Continuously taps while held with customizable interval, tap length, and loop duration."),
     DOWN_UP_TAP("Down/Up Tap", "Sends one tap on key down and another tap on key release."),
-    UP_TRIGGER("Up Trigger", "Triggers a tap strictly when the hotkey is released.")
+    UP_TRIGGER("Up Trigger", "Triggers a tap strictly when the hotkey is released."),
+    COOLDOWN_06("0.6 mode", "Pressed once per 0.6 seconds — ignores extra triggers like multi-tick mouse wheel scrolls within 600ms.")
 }
 
 enum class MouseDisplayPosition(val label: String) {
@@ -137,9 +138,10 @@ data class MacroStep(
     val type: String = "TAP", // TAP, SWIPE, DELAY
     val xRatio: Float = 0.5f,
     val yRatio: Float = 0.5f,
-    val endXRatio: Float = 0.5f,
+    val endXRatio: Float = 0.64f,
     val endYRatio: Float = 0.5f,
-    val durationMs: Int = 80
+    val durationMs: Int = 60,
+    val delayAfterMs: Int = 0
 )
 
 data class KeyNode(
@@ -190,6 +192,8 @@ data class KeyNode(
     val preventViewFreeze: Boolean = true,
     val smoothAimCurve: Boolean = true,
     val swipeDurationMs: Int = 180,
+    val swipeSpeed: Float = 1.0f,
+    val swipeSensitivity: Float = 1.0f,
     val macroStepsJson: String = "[]",
     val configJson: String = ""
 )

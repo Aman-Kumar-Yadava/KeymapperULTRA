@@ -115,7 +115,13 @@ class GameInputBridge(
 
     @Volatile
     private var nextInputCaptureListener: ((Int, String) -> Unit)? = null
+    @Volatile
+    private var captureAllowMouseMove: Boolean = true
+    @Volatile
+    private var isEditOverlayActive: Boolean = false
     private var captureMoveAccum = 0
+
+    private val lastCooldownTriggerMsByOwner = ConcurrentHashMap<String, Long>()
 
     private var lastLookFlushMs = 0L
     private var isScopeSwitched = false
@@ -155,6 +161,7 @@ class GameInputBridge(
     private var fireViewTriggerLabel: String = ""
     @Volatile
     private var fireViewOwnerNode: KeyNode? = null
+    private val fireViewSeq = AtomicLong(0L)
 
     init {
         dispatcher.setInjectionAllowed(false)
@@ -252,6 +259,9 @@ class GameInputBridge(
         density: Float = this.screenDensity
     ) {
         nodes = newNodes
+        synchronized(lastCooldownTriggerMsByOwner) {
+            lastCooldownTriggerMsByOwner.clear()
+        }
         screenWidth = width.coerceAtLeast(100)
         screenHeight = height.coerceAtLeast(100)
         screenDensity = density
@@ -303,11 +313,39 @@ class GameInputBridge(
         }
     }
 
-    fun setNextInputCaptureListener(listener: ((Int, String) -> Unit)?) {
+    fun setNextInputCaptureListener(
+        listener: ((Int, String) -> Unit)?,
+        allowMouseMove: Boolean = true
+    ) {
         captureMoveAccum = 0
+        captureAllowMouseMove = allowMouseMove
         nextInputCaptureListener = listener
-        if (listener != null && captureJob == null && dispatcher.canInjectLive) {
-            startEvdevReaderOnly()
+        if (listener != null) {
+            keyboardState.clearAll()
+            commandScope.launch {
+                dispatcher.pointerUp(InputDispatcher.OWNER_CURSOR_CLICK)
+            }
+            if (captureJob == null && dispatcher.canInjectLive) {
+                startEvdevReaderOnly()
+            }
+        }
+    }
+
+    fun setEditOverlayActive(active: Boolean) {
+        isEditOverlayActive = active
+        if (active) {
+            safeReleaseAllPointers()
+            customCursorEngine.setEditOverlayActive(true)
+            setMouseMode(MouseControlMode.CURSOR_VISIBLE)
+        } else {
+            captureAllowMouseMove = true
+            nextInputCaptureListener = null
+            commandScope.launch {
+                dispatcher.pointerUp(InputDispatcher.OWNER_CURSOR_CLICK)
+            }
+            customCursorEngine.setEditOverlayActive(false)
+            syncSystemCursorVisibility()
+            emitCursorSnapshot()
         }
     }
 
@@ -319,6 +357,7 @@ class GameInputBridge(
         if (!inForeground && prev) {
             updateMouseGrab(false)
             keyboardState.clearAll()
+            synchronized(lastCooldownTriggerMsByOwner) { lastCooldownTriggerMsByOwner.clear() }
             viewAimEngine.clearPendingDeltas()
             isScopeSwitched = false
             scopeToggleLatched = false
@@ -420,6 +459,7 @@ class GameInputBridge(
 
     fun safeReleaseAllPointers() {
         keyboardState.clearAll()
+        synchronized(lastCooldownTriggerMsByOwner) { lastCooldownTriggerMsByOwner.clear() }
         viewAimEngine.clearPendingDeltas()
         isScopeSwitched = false
         scopeToggleLatched = false
@@ -814,11 +854,16 @@ class GameInputBridge(
     fun onCapturedMouseDelta(dx: Float, dy: Float) {
         val listener = nextInputCaptureListener
         if (listener != null) {
-            captureMoveAccum += (abs(dx) + abs(dy)).toInt()
-            if (captureMoveAccum >= 18) {
-                nextInputCaptureListener = null
-                captureMoveAccum = 0
-                listener(KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move")
+            if (captureAllowMouseMove) {
+                captureMoveAccum += (abs(dx) + abs(dy)).toInt()
+                if (captureMoveAccum >= 18) {
+                    nextInputCaptureListener = null
+                    captureMoveAccum = 0
+                    listener(KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move")
+                }
+            } else {
+                val snap = customCursorEngine.applyDelta(dx, dy)
+                customCursorListener?.invoke(snap)
             }
             return
         }
@@ -864,6 +909,14 @@ class GameInputBridge(
                     nextInputCaptureListener = null
                     captureMoveAccum = 0
                     captureCb(code, KeyLabelMapper.labelForKeyCode(code))
+                } else if (isEvKeyUp(evVal)) {
+                    val code = EvdevKeyMap.keyCodeFromEvdevName(evCode)
+                    if (code == KeyLabelMapper.CODE_MOUSE_LEFT) {
+                        val snap = customCursorEngine.snapshot()
+                        commandScope.launch {
+                            dispatcher.pointerUp(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
+                        }
+                    }
                 }
                 "EV_REL" -> {
                     val raw = parseEvdevValue(evVal) ?: return
@@ -875,11 +928,18 @@ class GameInputBridge(
                             captureCb(code, KeyLabelMapper.labelForKeyCode(code))
                         }
                         "REL_X", "REL_Y" -> {
-                            captureMoveAccum += abs(raw)
-                            if (captureMoveAccum >= 18) {
-                                nextInputCaptureListener = null
-                                captureMoveAccum = 0
-                                captureCb(KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move")
+                            if (captureAllowMouseMove) {
+                                captureMoveAccum += abs(raw)
+                                if (captureMoveAccum >= 18) {
+                                    nextInputCaptureListener = null
+                                    captureMoveAccum = 0
+                                    captureCb(KeyLabelMapper.CODE_MOUSE_MOVE, "Mouse-Move")
+                                }
+                            } else {
+                                val dx = if (evCode == "REL_X") raw.toFloat() else 0f
+                                val dy = if (evCode == "REL_Y") raw.toFloat() else 0f
+                                val snap = customCursorEngine.applyDelta(dx, dy)
+                                customCursorListener?.invoke(snap)
                             }
                         }
                     }
@@ -991,6 +1051,7 @@ class GameInputBridge(
      * copied into inputBindingCode/inputBindingLabel.
      */
     private fun isViewAimTriggeredNow(): Boolean {
+        if (isEditOverlayActive) return false
         if (fireViewActive) return true
         if (!mouseModeMachine.isViewAimActive) return false
         val cfg = activeViewConfig() ?: return true
@@ -1069,11 +1130,62 @@ class GameInputBridge(
         }
     }
 
-    private fun activeViewNode(): KeyNode? =
+    private fun activeFpsViewNode(): KeyNode? =
         nodes.firstOrNull { it.enabled && it.componentType == ComponentType.FPS_VIEW }
 
-    private fun activeViewConfig(): FpsViewConfig? =
-        activeViewNode()?.resolveControlConfig() as? FpsViewConfig
+    private fun activeFireViewNode(): KeyNode? =
+        nodes.firstOrNull { it.enabled && it.componentType == ComponentType.FIRE_VIEW }
+
+    private fun activeViewNode(): KeyNode? =
+        activeFpsViewNode() ?: activeFireViewNode()
+
+    private fun safeViewAnchorAvoidingFire(fireX: Float, fireY: Float): Pair<Float, Float> {
+        val candidateX = 0.72f
+        val candidateY = 0.44f
+        val dx = candidateX - fireX
+        val dy = candidateY - fireY
+        return if ((dx * dx + dy * dy) < 0.015f) {
+            val altY = if (fireY > 0.48f) 0.28f else 0.72f
+            candidateX to altY
+        } else {
+            candidateX to candidateY
+        }
+    }
+
+    private fun activeViewConfig(): FpsViewConfig? {
+        val fpsNode = activeFpsViewNode()
+        if (fpsNode != null) {
+            return fpsNode.resolveControlConfig() as? FpsViewConfig
+        }
+        val fvNode = activeFireViewNode() ?: return null
+        val fv = (fvNode.resolveControlConfig() as? FireViewConfig) ?: return null
+        val (safeAnchorX, safeAnchorY) = safeViewAnchorAvoidingFire(fv.xRatio, fv.yRatio)
+        return FpsViewConfig(
+            sensitivityX = fv.sensitivityX,
+            sensitivityY = fv.sensitivityY,
+            invertX = fv.invertX,
+            invertY = fv.invertY,
+            mouseAcceleration = fv.mouseAcceleration,
+            counterAcceleration = fv.counterAcceleration,
+            smoothAimCurve = fv.smoothAimCurve,
+            cameraSpeed = fv.cameraSpeed,
+            preventViewFreeze = fv.preventViewFreeze,
+            onlyReleaseAtEdge = fv.onlyReleaseAtEdge,
+            customViewFrame = false,
+            anchorXRatio = safeAnchorX,
+            anchorYRatio = safeAnchorY,
+            inputBindingCode = fv.viewInputCode,
+            inputBindingLabel = fv.viewInputLabel,
+            switchMouseHotkey = fv.switchMouseHotkey,
+            resetViewHotkey = fv.resetViewHotkey,
+            switchSensitivityHotkey = fv.switchSensitivityHotkey,
+            switchSensitivityMode = fv.switchSensitivityMode,
+            switchedSensitivityX = fv.switchedSensitivityX,
+            switchedSensitivityY = fv.switchedSensitivityY,
+            hidePointerInViewMode = fv.hidePointerInViewMode,
+            mouseDisplayPosition = fv.mouseDisplayPosition
+        )
+    }
 
     private fun activeMovementNode(): KeyNode? =
         nodes.firstOrNull { it.enabled && it.componentType == ComponentType.JOYSTICK }
@@ -1091,6 +1203,7 @@ class GameInputBridge(
         }
 
     private fun clearFireViewStateLocked() {
+        fireViewSeq.incrementAndGet()
         fireViewActive = false
         fireViewTriggerCode = 0
         fireViewTriggerLabel = ""
@@ -1106,75 +1219,113 @@ class GameInputBridge(
                 xRatio = node.xRatio,
                 yRatio = node.yRatio
             )
-        // Cancel any pending View idle-release timer WITHOUT clearing deltas or smoothing velocity.
-        viewIdleJob?.cancel()
-        viewTrailingFlushJob?.cancel()
-        viewMoveSeq.incrementAndGet()
-
-        fireViewActive = true
+        val seq = fireViewSeq.incrementAndGet()
         fireViewTriggerCode = triggerCode
         fireViewTriggerLabel = triggerLabel
         fireViewOwnerNode = node
-
-        val (fireX, fireY) = viewAimEngine.beginFireViewHandoff(
-            fireXRatio = cfg.xRatio,
-            fireYRatio = cfg.yRatio,
-            useViewSensitivity = cfg.useViewSensitivity,
-            sensitivityX = cfg.sensitivityX,
-            sensitivityY = cfg.sensitivityY,
-            invertX = cfg.invertX,
-            invertY = cfg.invertY,
-            cameraSpeed = cfg.cameraSpeed,
-            smoothAimCurve = cfg.smoothAimCurve,
-            keepFiringAtEdge = cfg.keepFiringAtEdge,
-            customDragBounds = cfg.customDragBounds,
-            boundsLeft = cfg.boundsLeft,
-            boundsTop = cfg.boundsTop,
-            boundsRight = cfg.boundsRight,
-            boundsBottom = cfg.boundsBottom
-        )
         if (node.resetJoystick) {
             dispatcher.resetJoystick()
         }
         recordEvent("FIRE_VIEW DOWN ($triggerLabel)")
 
-        runAfterDelay(cfg.pressDelayMs.toLong()) {
-            if (!isGameInForeground || !fireViewActive) return@runAfterDelay
-            if (dispatcher.switchViewToFireView(fireX, fireY) { recordInjection() }) {
-                if (viewAimEngine.hasPendingDelta()) {
-                    flushMouseLookIfReady()
+        val hasSeparateView = activeFpsViewNode() != null
+        val effectiveUseViewSens = cfg.useViewSensitivity && hasSeparateView
+        val delayMs = cfg.pressDelayMs.coerceIn(0, 500).toLong()
+
+        val engageNow = {
+            viewIdleJob?.cancel()
+            viewTrailingFlushJob?.cancel()
+            viewMoveSeq.incrementAndGet()
+            fireViewActive = true
+            val (fireX, fireY) = viewAimEngine.beginFireViewHandoff(
+                fireXRatio = cfg.xRatio,
+                fireYRatio = cfg.yRatio,
+                useViewSensitivity = effectiveUseViewSens,
+                sensitivityX = cfg.sensitivityX,
+                sensitivityY = cfg.sensitivityY,
+                invertX = cfg.invertX,
+                invertY = cfg.invertY,
+                cameraSpeed = cfg.cameraSpeed,
+                smoothAimCurve = cfg.smoothAimCurve,
+                keepFiringAtEdge = cfg.keepFiringAtEdge,
+                customDragBounds = cfg.customDragBounds,
+                boundsLeft = cfg.boundsLeft,
+                boundsTop = cfg.boundsTop,
+                boundsRight = cfg.boundsRight,
+                boundsBottom = cfg.boundsBottom
+            )
+            commandScope.launch {
+                if (!isGameInForeground || !fireViewActive) return@launch
+                if (dispatcher.switchViewToFireView(fireX, fireY) { recordInjection() }) {
+                    if (viewAimEngine.hasPendingDelta()) {
+                        flushMouseLookIfReady()
+                    }
                 }
+            }
+        }
+
+        if (delayMs <= 0L) {
+            engageNow()
+        } else {
+            scope.launch {
+                delay(delayMs)
+                if (fireViewSeq.get() != seq || !isGameInForeground) return@launch
+                engageNow()
             }
         }
     }
 
     private fun deactivateFireView(resumeView: Boolean) {
-        if (!fireViewActive) return
+        val seq = fireViewSeq.incrementAndGet()
         val prevCfg = fireViewOwnerNode?.resolveControlConfig() as? FireViewConfig
         val prevLabel = fireViewTriggerLabel
-        fireViewActive = false
-        fireViewTriggerCode = 0
-        fireViewTriggerLabel = ""
-        fireViewOwnerNode = null
-
-        viewIdleJob?.cancel()
-        viewMoveSeq.incrementAndGet()
-
-        // Restore the FPS View anchor WITHOUT dropping accumulated mouse deltas or smoothing momentum.
-        viewAimEngine.endFireViewHandoff()
-        if (!resumeView) {
-            viewAimEngine.clearPendingDeltas()
-            viewAimEngine.resetAnchor()
+        val releaseDelay = if (resumeView && fireViewActive) {
+            (prevCfg?.releaseDelayMs ?: 0).coerceIn(0, 500).toLong()
+        } else {
+            0L
         }
-        recordEvent("FIRE_VIEW UP ($prevLabel)")
 
-        val releaseDelay = if (resumeView) (prevCfg?.releaseDelayMs ?: 0).toLong() else 0L
-        runAfterDelay(releaseDelay) {
-            if (!fireViewActive) {
-                dispatcher.releaseFireView()
-                if (resumeView && isGameInForeground && isViewAimTriggeredNow() && viewAimEngine.hasPendingDelta()) {
-                    flushMouseLookIfReady()
+        if (!fireViewActive && releaseDelay <= 0L) {
+            fireViewTriggerCode = 0
+            fireViewTriggerLabel = ""
+            fireViewOwnerNode = null
+            return
+        }
+
+        val finishRelease = {
+            fireViewActive = false
+            fireViewTriggerCode = 0
+            fireViewTriggerLabel = ""
+            fireViewOwnerNode = null
+
+            viewIdleJob?.cancel()
+            viewMoveSeq.incrementAndGet()
+
+            // Restore the View anchor WITHOUT dropping accumulated mouse deltas or smoothing momentum.
+            viewAimEngine.endFireViewHandoff()
+            if (!resumeView) {
+                viewAimEngine.clearPendingDeltas()
+                viewAimEngine.resetAnchor()
+            }
+            recordEvent("FIRE_VIEW UP ($prevLabel)")
+
+            commandScope.launch {
+                if (!fireViewActive) {
+                    dispatcher.releaseFireView()
+                    if (resumeView && isGameInForeground && isViewAimTriggeredNow() && viewAimEngine.hasPendingDelta()) {
+                        flushMouseLookIfReady()
+                    }
                 }
+            }
+        }
+
+        if (releaseDelay <= 0L) {
+            finishRelease()
+        } else {
+            scope.launch {
+                delay(releaseDelay)
+                if (fireViewSeq.get() != seq) return@launch
+                finishRelease()
             }
         }
     }
@@ -1184,6 +1335,27 @@ class GameInputBridge(
 
     private fun handleKeyDown(keyCode: Int, deviceId: String) {
         if (!isGameInForeground) return
+
+        // While the in-game Edit Mapping Overlay is open, route ONLY left clicks/drags through
+        // the native custom cursor so the player can interact with UI, drag/hold buttons, and save.
+        if (isEditOverlayActive) {
+            if (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT) {
+                val snap = customCursorEngine.snapshot()
+                commandScope.launch {
+                    if (!isGameInForeground) return@launch
+                    if (dispatcher.pointerDown(
+                            InputDispatcher.OWNER_CURSOR_CLICK,
+                            PointerScope.GAME_ACTION,
+                            snap.xPx,
+                            snap.yPx
+                        )
+                    ) {
+                        recordInjection()
+                    }
+                }
+            }
+            return
+        }
 
         val viewNode = activeViewNode()
         val pressedLabel = KeyLabelMapper.labelForKeyCode(keyCode)
@@ -1224,13 +1396,18 @@ class GameInputBridge(
             recordEvent("SENS_SWITCH=${if (isScopeSwitched) "HIGH" else "BASE"}")
         }
 
-        // Manually captured View hold button/key (when user binds View to a key or mouse button)
+        // Manually captured View hold button/key (supports both FPS View and Fire + View's Camera View binding)
         val viewCfg = activeViewConfig()
         val viewBindCode = viewCfg?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
         val viewBindLabel = viewCfg?.inputBindingLabel.orEmpty()
-        if (viewBindCode != 0 && viewBindCode != KeyLabelMapper.CODE_MOUSE_MOVE &&
+        val fvCfgDown = activeFireViewNode()?.resolveControlConfig() as? FireViewConfig
+        val fvViewCodeDown = fvCfgDown?.viewInputCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        val fvViewLabelDown = fvCfgDown?.viewInputLabel.orEmpty()
+        val matchesViewBind = viewBindCode != 0 && viewBindCode != KeyLabelMapper.CODE_MOUSE_MOVE &&
             (keyCode == viewBindCode || (viewBindLabel.isNotBlank() && viewBindLabel.equals(pressedLabel, ignoreCase = true)))
-        ) {
+        val matchesFvViewBind = fvViewCodeDown != 0 && fvViewCodeDown != KeyLabelMapper.CODE_MOUSE_MOVE &&
+            (keyCode == fvViewCodeDown || (fvViewLabelDown.isNotBlank() && fvViewLabelDown.equals(pressedLabel, ignoreCase = true)))
+        if (matchesViewBind || matchesFvViewBind) {
             viewHoldKeyActive = true
             recordEvent("VIEW_INPUT DOWN ($pressedLabel)")
         }
@@ -1351,11 +1528,33 @@ class GameInputBridge(
                     }
                 }
                 is TapConfig -> {
-                    if (cfg.tapBehavior != TouchBehaviorType.UP_TRIGGER) {
-                        runAfterDelay(cfg.pressDelayMs.toLong()) {
-                            if (!isGameInForeground) return@runAfterDelay
-                            if (dispatcher.dispatchTap(ownerKey, xPx, yPx, holdMs = cfg.releaseDelayMs.toLong())) {
-                                recordInjection()
+                    when (cfg.tapBehavior) {
+                        TouchBehaviorType.COOLDOWN_06 -> {
+                            var allowedNow = false
+                            synchronized(lastCooldownTriggerMsByOwner) {
+                                val now = clockMs()
+                                val prev = lastCooldownTriggerMsByOwner[ownerKey]
+                                if (prev == null || (now - prev) >= COOLDOWN_06_MS) {
+                                    lastCooldownTriggerMsByOwner[ownerKey] = now
+                                    allowedNow = true
+                                }
+                            }
+                            if (allowedNow) {
+                                runAfterDelay(cfg.pressDelayMs.toLong()) {
+                                    if (!isGameInForeground) return@runAfterDelay
+                                    if (dispatcher.dispatchTap(ownerKey, xPx, yPx, holdMs = cfg.releaseDelayMs.toLong())) {
+                                        recordInjection()
+                                    }
+                                }
+                            }
+                        }
+                        TouchBehaviorType.UP_TRIGGER -> Unit
+                        else -> {
+                            runAfterDelay(cfg.pressDelayMs.toLong()) {
+                                if (!isGameInForeground) return@runAfterDelay
+                                if (dispatcher.dispatchTap(ownerKey, xPx, yPx, holdMs = cfg.releaseDelayMs.toLong())) {
+                                    recordInjection()
+                                }
                             }
                         }
                     }
@@ -1394,15 +1593,22 @@ class GameInputBridge(
                 }
                 is com.example.data.model.SwipeConfig -> {
                     if (!isGameInForeground) return@forEachIndexed
-                    val ex = (cfg.endXRatio * screenWidth).toInt()
-                    val ey = (cfg.endYRatio * screenHeight).toInt()
-                    if (dispatcher.dispatchSwipe(ownerKey, xPx, yPx, ex, ey, cfg.durationMs)) {
+                    val sx = (cfg.startXRatio.coerceIn(0.01f, 0.99f) * screenWidth).toInt()
+                    val sy = (cfg.startYRatio.coerceIn(0.01f, 0.99f) * screenHeight).toInt()
+                    val scaledEx = cfg.startXRatio + (cfg.endXRatio - cfg.startXRatio) * cfg.sensitivity.coerceIn(0.25f, 3.0f)
+                    val scaledEy = cfg.startYRatio + (cfg.endYRatio - cfg.startYRatio) * cfg.sensitivity.coerceIn(0.25f, 3.0f)
+                    val ex = (scaledEx.coerceIn(0.01f, 0.99f) * screenWidth).toInt()
+                    val ey = (scaledEy.coerceIn(0.01f, 0.99f) * screenHeight).toInt()
+                    val effectiveDurMs = (cfg.durationMs / cfg.speedMultiplier.coerceIn(0.25f, 4.0f))
+                        .toInt()
+                        .coerceIn(16, 2000)
+                    dispatcher.dispatchSwipe(ownerKey, sx, sy, ex, ey, effectiveDurMs) {
                         recordInjection()
                     }
                 }
                 is com.example.data.model.MacroConfig -> {
                     if (!isGameInForeground) return@forEachIndexed
-                    if (dispatcher.executeMacro(ownerKey, cfg.stepsJson, screenWidth, screenHeight) { recordInjection() }) {
+                    dispatcher.executeMacro(ownerKey, cfg.stepsJson, screenWidth, screenHeight) {
                         recordInjection()
                     }
                 }
@@ -1415,6 +1621,16 @@ class GameInputBridge(
     }
 
     private fun handleKeyUp(keyCode: Int, deviceId: String) {
+        if (isEditOverlayActive) {
+            keyboardState.onKeyUp(keyCode, deviceId)
+            if (keyCode == KeyLabelMapper.CODE_MOUSE_LEFT) {
+                val snap = customCursorEngine.snapshot()
+                commandScope.launch {
+                    dispatcher.pointerUp(InputDispatcher.OWNER_CURSOR_CLICK, snap.xPx, snap.yPx)
+                }
+            }
+            return
+        }
         val keyChange = keyboardState.onKeyUp(keyCode, deviceId)
         val viewNode = activeViewNode()
         val upLabel = KeyLabelMapper.labelForKeyCode(keyCode)
@@ -1430,17 +1646,24 @@ class GameInputBridge(
         val viewCfgUp = activeViewConfig()
         val viewBindCodeUp = viewCfgUp?.inputBindingCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
         val viewBindLabelUp = viewCfgUp?.inputBindingLabel.orEmpty()
-        if (viewBindCodeUp != 0 && viewBindCodeUp != KeyLabelMapper.CODE_MOUSE_MOVE &&
+        val fvCfgUp = activeFireViewNode()?.resolveControlConfig() as? FireViewConfig
+        val fvViewCodeUp = fvCfgUp?.viewInputCode ?: KeyLabelMapper.CODE_MOUSE_MOVE
+        val fvViewLabelUp = fvCfgUp?.viewInputLabel.orEmpty()
+        val matchesViewBindUp = viewBindCodeUp != 0 && viewBindCodeUp != KeyLabelMapper.CODE_MOUSE_MOVE &&
             (keyCode == viewBindCodeUp || (viewBindLabelUp.isNotBlank() && viewBindLabelUp.equals(upLabel, ignoreCase = true)))
-        ) {
+        val matchesFvViewBindUp = fvViewCodeUp != 0 && fvViewCodeUp != KeyLabelMapper.CODE_MOUSE_MOVE &&
+            (keyCode == fvViewCodeUp || (fvViewLabelUp.isNotBlank() && fvViewLabelUp.equals(upLabel, ignoreCase = true)))
+        if (matchesViewBindUp || matchesFvViewBindUp) {
             viewHoldKeyActive = false
-            viewMoveSeq.incrementAndGet()
-            viewIdleJob?.cancel()
-            viewAimEngine.clearPendingDeltas()
-            commandScope.launch {
-                dispatcher.releaseViewPointer()
+            if (!fireViewActive) {
+                viewMoveSeq.incrementAndGet()
+                viewIdleJob?.cancel()
+                viewAimEngine.clearPendingDeltas()
+                commandScope.launch {
+                    dispatcher.releaseViewPointer()
+                }
+                viewAimEngine.resetAnchor()
             }
-            viewAimEngine.resetAnchor()
             recordEvent("VIEW_INPUT UP ($upLabel)")
         }
 
@@ -1449,7 +1672,7 @@ class GameInputBridge(
             return
         }
 
-        val wasFireViewTrigger = fireViewActive && (
+        val wasFireViewTrigger = (fireViewActive || fireViewOwnerNode != null) && (
             (fireViewTriggerCode != 0 && keyCode == fireViewTriggerCode) ||
                 (fireViewTriggerLabel.isNotBlank() && fireViewTriggerLabel.equals(upLabel, ignoreCase = true))
             )
@@ -1708,6 +1931,7 @@ class GameInputBridge(
 
     companion object {
         private const val TAG = "GameInputBridge"
+        private const val COOLDOWN_06_MS = 600L
         private val EVDEV_PATH_REGEX = Regex("^/dev/input/event\\d+$")
 
         fun isValidEvdevPath(path: String?): Boolean =

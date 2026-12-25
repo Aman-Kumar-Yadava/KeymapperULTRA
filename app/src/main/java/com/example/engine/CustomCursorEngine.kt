@@ -43,6 +43,15 @@ class CustomCursorEngine {
     private var customStartYRatio: Float = 0.5f
     private var lastHiddenXRatio: Float = 0.5f
     private var lastHiddenYRatio: Float = 0.5f
+    private var editOverlayActive: Boolean = false
+
+    fun setEditOverlayActive(active: Boolean): CursorSnapshot = synchronized(lock) {
+        editOverlayActive = active
+        if (active && currentMode == MouseControlMode.VIEW_LOCKED) {
+            currentMode = MouseControlMode.CURSOR_VISIBLE
+        }
+        buildSnapshotLocked()
+    }
 
     fun configure(
         screenWidth: Int,
@@ -100,7 +109,7 @@ class CustomCursorEngine {
     }
 
     fun applyDelta(dx: Float, dy: Float): CursorSnapshot = synchronized(lock) {
-        if (currentMode != MouseControlMode.VIEW_LOCKED) {
+        if (editOverlayActive || currentMode != MouseControlMode.VIEW_LOCKED) {
             val scale = cursorSpeed * 1.15f
             xPx = (xPx + dx * scale).coerceIn(0f, screenWidth.toFloat())
             yPx = (yPx + dy * scale).coerceIn(0f, screenHeight.toFloat())
@@ -128,6 +137,7 @@ class CustomCursorEngine {
      * custom cursor enabled) OR inside FPS View Mode (VIEW_LOCKED) to keep the OS arrow hidden.
      */
     fun shouldHideSystemCursor(hidePointerInViewMode: Boolean): Boolean = synchronized(lock) {
+        if (editOverlayActive) return@synchronized true
         when (currentMode) {
             MouseControlMode.VIEW_LOCKED -> hidePointerInViewMode
             MouseControlMode.CURSOR_VISIBLE, MouseControlMode.MOUSE_PICK -> customCursorEnabled
@@ -135,18 +145,24 @@ class CustomCursorEngine {
     }
 
     private fun buildSnapshotLocked(): CursorSnapshot {
-        val isPointerMode = currentMode == MouseControlMode.CURSOR_VISIBLE ||
+        val isPointerMode = editOverlayActive ||
+            currentMode == MouseControlMode.CURSOR_VISIBLE ||
             currentMode == MouseControlMode.MOUSE_PICK
-        val duplicateSuppressed = isPointerMode &&
+        val duplicateSuppressed = !editOverlayActive &&
+            isPointerMode &&
             customCursorEnabled &&
             !systemCursorState.isHiddenConfirmed &&
             preventDuplicateCursors
 
-        val showCustom = isPointerMode &&
-            customCursorEnabled &&
-            (!preventDuplicateCursors || systemCursorState.isHiddenConfirmed)
+        val showCustom = when {
+            editOverlayActive -> true
+            else -> isPointerMode &&
+                customCursorEnabled &&
+                (!preventDuplicateCursors || systemCursorState.isHiddenConfirmed)
+        }
 
         val message = when {
+            editOverlayActive -> "Edit mapping cursor active."
             lastSystemMessage != null -> lastSystemMessage
             currentMode == MouseControlMode.VIEW_LOCKED ->
                 if (systemCursorState.isHiddenConfirmed) "System & custom cursors hidden for FPS View."

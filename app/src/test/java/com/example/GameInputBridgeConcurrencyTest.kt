@@ -784,4 +784,456 @@ class GameInputBridgeConcurrencyTest {
         assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
         assertFalse(bridge.viewAimEngine.isFireViewHandoffActive())
     }
+
+    @Test
+    fun fireViewAloneReplacesDeletedViewButtonWithDualInputs() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        // Notice: NO FPS_VIEW node in this profile — player deleted it and uses Fire + View alone!
+        val fireViewOnlyNode = KeyNode(
+            id = 5L,
+            componentType = ComponentType.FIRE_VIEW,
+            label = "Fire + View",
+            hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+            hotkeyLabel = "Mouse-L",
+            xRatio = 0.85f,
+            yRatio = 0.70f,
+            switchMouseHotkey = "Mouse-M"
+        ).withControlConfig(
+            com.example.data.model.FireViewConfig(
+                viewInputCode = KeyLabelMapper.CODE_MOUSE_MOVE,
+                viewInputLabel = "Mouse-Move",
+                hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+                hotkeyLabel = "Mouse-L",
+                xRatio = 0.85f,
+                yRatio = 0.70f,
+                sensitivityX = 120,
+                sensitivityY = 120,
+                smoothAimCurve = false,
+                switchMouseHotkey = "Mouse-M",
+                keepFiringAtEdge = true
+            )
+        )
+        bridge.updateMapping(
+            listOf(
+                KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f),
+                fireViewOnlyNode
+            ),
+            2400,
+            1080,
+            KeyLabelMapper.CODE_MOUSE_MIDDLE
+        )
+        bridge.setGameInForeground(true)
+
+        // Toggle into VIEW_LOCKED via Fire + View's mode hotkey even without an FPS_VIEW node
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_MIDDLE DOWN")
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_MIDDLE UP")
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(MouseControlMode.VIEW_LOCKED, bridge.mouseModeMachine.mode)
+
+        // 1) Normal look without Fire trigger pressed: drives OWNER_VIEW cleanly (NOT touching Fire button)
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W DOWN")
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000018")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+        assertNotNull("Fire + View must steer normal camera View when FPS_VIEW is deleted", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+        val normalViewDown = sink.commands.last { it.startsWith("D ${PointerSlotAllocator.SLOT_VIEW} ") }
+        val vx = normalViewDown.split(' ')[2].toFloat()
+        val vy = normalViewDown.split(' ')[3].toFloat()
+        assertTrue("Normal View touch must NOT land on top of Fire button", kotlin.math.abs(vx - 0.85f * 2400f) > 50f || kotlin.math.abs(vy - 0.70f * 1080f) > 50f)
+
+        // 2) Press Fire Trigger (Mouse-L): holds Fire at (0.85, 0.70) and drags with mouse without lifting
+        nowMs = 140L
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+        val fireDown = sink.commands.last { it.startsWith("D ${PointerSlotAllocator.SLOT_VIEW} ") }
+        assertEquals(0.85f * 2400f, fireDown.split(' ')[2].toFloat(), 1.5f)
+        assertEquals(0.70f * 1080f, fireDown.split(' ')[3].toFloat(), 1.5f)
+        val fireDrag = sink.commands.last { it.startsWith("M ${PointerSlotAllocator.SLOT_VIEW} ") }
+        assertTrue("Fire drag must move right from fire anchor", fireDrag.split(' ')[2].toFloat() > 0.85f * 2400f)
+
+        // 3) Release Fire Trigger (Mouse-L UP): returns immediately to simple View behavior
+        nowMs = 160L
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000018")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+        assertNotNull("Simple View must resume automatically after Fire trigger release", dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNotNull("WASD must stay uninterrupted throughout", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+    }
+
+    @Test
+    fun fireViewWithManualViewInputBindingSupportsSeparateLookAndFire() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 100L
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { nowMs }
+
+        // Standalone Fire + View where View Input = Mouse-R and Fire Trigger = Mouse-L
+        val dualManualNode = KeyNode(
+            id = 6L,
+            componentType = ComponentType.FIRE_VIEW,
+            label = "Fire + View",
+            hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+            hotkeyLabel = "Mouse-L",
+            xRatio = 0.85f,
+            yRatio = 0.70f
+        ).withControlConfig(
+            com.example.data.model.FireViewConfig(
+                viewInputCode = KeyLabelMapper.CODE_MOUSE_RIGHT,
+                viewInputLabel = "Mouse-R",
+                hotkeyCode = KeyLabelMapper.CODE_MOUSE_LEFT,
+                hotkeyLabel = "Mouse-L",
+                xRatio = 0.85f,
+                yRatio = 0.70f
+            )
+        )
+        bridge.updateMapping(listOf(dualManualNode), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+
+        // Mouse move alone without Mouse-R or Mouse-L must NOT move camera
+        nowMs = 120L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        // Hold View Input (Mouse-R) -> steers normal camera View
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_RIGHT DOWN")
+        nowMs = 140L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Press Fire Trigger (Mouse-L) while holding Mouse-R -> switches to Fire + Drag
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        nowMs = 160L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        // Release Fire Trigger while STILL holding Mouse-R -> smoothly resumes OWNER_VIEW
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        nowMs = 180L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Release Mouse-R -> stops camera cleanly
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_RIGHT UP")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_VIEW))
+
+        // Holding Fire Trigger ALONE (without Mouse-R) still holds Fire and drags camera
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        nowMs = 200L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000020")
+        bridge.processEvdevLine("/dev/input/event2: EV_SYN SYN_REPORT 00000000")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_FIRE_VIEW))
+    }
+
+    @Test
+    fun cooldown06ModeFiresOncePer600MsOnRapidMouseScrollUp() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        var nowMs = 1000L
+        val sink = BridgeFakeSink()
+        val (bridge, _) = createBridge(sink, testScope) { nowMs }
+
+        val sprintNode = KeyNode(
+            id = 77L,
+            componentType = ComponentType.TOUCH,
+            label = "Sprint",
+            hotkeyCode = KeyLabelMapper.CODE_SCROLL_UP,
+            hotkeyLabel = "Scroll-Up",
+            touchType = com.example.data.model.TouchBehaviorType.COOLDOWN_06,
+            xRatio = 0.80f,
+            yRatio = 0.30f
+        ).withControlConfig(
+            com.example.data.model.TapConfig(
+                hotkeyCode = KeyLabelMapper.CODE_SCROLL_UP,
+                hotkeyLabel = "Scroll-Up",
+                xRatio = 0.80f,
+                yRatio = 0.30f,
+                tapBehavior = com.example.data.model.TouchBehaviorType.COOLDOWN_06
+            )
+        )
+        bridge.updateMapping(listOf(sprintNode), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+
+        // First scroll-up tick at t=1000ms -> MUST trigger tap #1
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL 00000001")
+        testDispatcher.scheduler.advanceTimeBy(30L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals(1, sink.commands.count { it.startsWith("D ") })
+
+        // Multiple extra scroll ticks inside 600ms window (1040ms, 1200ms, 1599ms) -> MUST all be ignored!
+        nowMs = 1040L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL 00000001")
+        nowMs = 1200L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL_HI_RES 00000078")
+        nowMs = 1599L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL 00000001")
+        testDispatcher.scheduler.advanceTimeBy(30L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals("Rapid extra scroll ticks within 0.6s must not double-toggle Sprint", 1, sink.commands.count { it.startsWith("D ") })
+
+        // Next scroll-up tick at t=1600ms (exactly 600ms after first trigger) -> MUST trigger tap #2
+        nowMs = 1600L
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL 00000001")
+        testDispatcher.scheduler.advanceTimeBy(30L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals("Scroll tick at >=600ms must trigger Sprint again", 2, sink.commands.count { it.startsWith("D ") })
+    }
+
+    @Test
+    fun editOverlayKeepsCursorActiveRoutesClicksAndCapturesTriggerWithoutMouseMoveDrift() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { 100L }
+
+        val gameFire = KeyNode(
+            id = 88L,
+            componentType = ComponentType.TOUCH,
+            label = "Skill",
+            hotkeyCode = KeyEvent.KEYCODE_F,
+            hotkeyLabel = "F",
+            xRatio = 0.85f,
+            yRatio = 0.72f
+        )
+        bridge.updateMapping(listOf(gameFire), 2400, 1080, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+        bridge.setMouseMode(MouseControlMode.VIEW_LOCKED)
+        assertFalse(bridge.customCursorEngine.snapshot().shouldShowCustomCursor)
+
+        // Enter Edit Mapping overlay -> custom cursor appears & mode shifts out of VIEW_LOCKED
+        bridge.setEditOverlayActive(true)
+        assertTrue(bridge.customCursorEngine.snapshot().shouldShowCustomCursor)
+        assertEquals(MouseControlMode.CURSOR_VISIBLE, bridge.mouseModeMachine.mode)
+
+        // Game hotkeys must NOT inject taps into node_88 while Edit Mapping overlay is open
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_F DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNull("Game hotkey F must not fire behind Edit Mapping overlay", dispatcher.slotAllocator.get("node_88"))
+
+        // Left-click at cursor routes through OWNER_CURSOR_CLICK (simulating press-and-hold on canvas)
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK))
+
+        // Long-press adds empty button and opens next-input capture with allowMouseMove = false
+        var capturedCode = 0
+        var capturedLabel = ""
+        bridge.setNextInputCaptureListener({ code, label ->
+            capturedCode = code
+            capturedLabel = label
+        }, allowMouseMove = false)
+        testDispatcher.scheduler.runCurrent()
+        assertNull("Starting capture must release OWNER_CURSOR_CLICK so pointer isn't stuck", dispatcher.slotAllocator.get(InputDispatcher.OWNER_CURSOR_CLICK))
+
+        // Releasing Mouse-L UP from the press-and-hold must NOT accidentally bind Mouse-L, and small mouse movement must steer cursor without binding Mouse-Move!
+        val beforeX = bridge.customCursorEngine.snapshot().xPx
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_LEFT UP")
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_X 00000018")
+        assertEquals(0, capturedCode)
+        assertTrue("Mouse drift during trigger capture must still move the native cursor", bridge.customCursorEngine.snapshot().xPx > beforeX)
+
+        // User scrolls up -> immediately saved as the button's trigger!
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL 00000001")
+        assertEquals(KeyLabelMapper.CODE_SCROLL_UP, capturedCode)
+        assertEquals("Scroll-U", capturedLabel)
+
+        bridge.setEditOverlayActive(false)
+    }
+
+    @Test
+    fun swipeTriggerScalesDistanceBySensitivityAndDurationBySpeedWithoutStoppingWasd() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { 100L }
+
+        val wasd = KeyNode(id = 1L, componentType = ComponentType.JOYSTICK, label = "WASD", xRatio = 0.16f, yRatio = 0.72f)
+        val swipeNode = KeyNode(
+            id = 90L,
+            componentType = ComponentType.SWIPE,
+            label = "Swipe",
+            hotkeyCode = KeyLabelMapper.CODE_SCROLL_UP,
+            hotkeyLabel = "Scroll-U",
+            xRatio = 0.40f,
+            yRatio = 0.50f,
+            endXRatio = 0.60f,
+            endYRatio = 0.50f,
+            swipeDurationMs = 200,
+            swipeSpeed = 2.0f,
+            swipeSensitivity = 1.5f
+        ).withControlConfig(
+            com.example.data.model.SwipeConfig(
+                hotkeyCode = KeyLabelMapper.CODE_SCROLL_UP,
+                hotkeyLabel = "Scroll-U",
+                startXRatio = 0.40f,
+                startYRatio = 0.50f,
+                endXRatio = 0.60f,
+                endYRatio = 0.50f,
+                durationMs = 200,
+                speedMultiplier = 2.0f,
+                sensitivity = 1.5f
+            )
+        )
+        bridge.updateMapping(listOf(wasd, swipeNode), 2000, 1000, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+
+        // Hold W on WASD while triggering swipe via Scroll-Up
+        bridge.processEvdevLine("/dev/input/event1: EV_KEY KEY_W DOWN")
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull(dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+
+        bridge.processEvdevLine("/dev/input/event2: EV_REL REL_WHEEL 00000001")
+        testDispatcher.scheduler.runCurrent()
+
+        val swipeSlot = dispatcher.slotAllocator.get("${InputDispatcher.OWNER_SWIPE_PREFIX}node_90")
+        assertNotNull("Swipe must start on its own slot without interfering with WASD", swipeSlot)
+        assertNotNull("WASD must remain active during swipe", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+
+        // duration = 200ms / 2.0x = 100ms total; advance 120ms to complete swipe cleanly
+        testDispatcher.scheduler.advanceTimeBy(120L)
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get("${InputDispatcher.OWNER_SWIPE_PREFIX}node_90"))
+
+        // Start = 0.40 * 2000 = 800. Base delta = 0.20 -> scaled by 1.5x = 0.30 -> end = 0.70 * 2000 = 1400!
+        val swipeUp = sink.commands.last { it.startsWith("U ${swipeSlot!!.slot} ") }
+        val upX = swipeUp.split(' ')[2].toFloat()
+        assertEquals(1400f, upX, 3f)
+        val swipeMoves = sink.commands.count { it.startsWith("M ${swipeSlot!!.slot} ") }
+        assertTrue("Swipe must emit smooth intermediate moves (got $swipeMoves)", swipeMoves >= 4)
+        assertNotNull("WASD must remain held after swipe finishes", dispatcher.slotAllocator.get(InputDispatcher.OWNER_JOYSTICK))
+    }
+
+    @Test
+    fun macroExecutesMultipleClicksAndSwipesWithCustomDelaysAndSafeRetrigger() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        val testScope = TestScope(testDispatcher)
+        val sink = BridgeFakeSink()
+        val (bridge, dispatcher) = createBridge(sink, testScope) { 100L }
+
+        val steps = listOf(
+            com.example.data.model.MacroStep(
+                type = "TAP",
+                xRatio = 0.25f,
+                yRatio = 0.50f,
+                durationMs = 40,
+                delayAfterMs = 150
+            ),
+            com.example.data.model.MacroStep(
+                type = "SWIPE",
+                xRatio = 0.50f,
+                yRatio = 0.50f,
+                endXRatio = 0.80f,
+                endYRatio = 0.50f,
+                durationMs = 100,
+                delayAfterMs = 80
+            ),
+            com.example.data.model.MacroStep(
+                type = "TAP",
+                xRatio = 0.90f,
+                yRatio = 0.75f,
+                durationMs = 30,
+                delayAfterMs = 0
+            )
+        )
+        val macroNode = KeyNode(
+            id = 91L,
+            componentType = ComponentType.MACRO,
+            label = "Combo",
+            hotkeyCode = KeyLabelMapper.CODE_MOUSE_SIDE_1,
+            hotkeyLabel = "Mouse-4",
+            xRatio = 0.50f,
+            yRatio = 0.50f,
+            macroStepsJson = com.example.data.model.MacroStepCodec.encode(steps)
+        ).withControlConfig(
+            com.example.data.model.MacroConfig(
+                hotkeyCode = KeyLabelMapper.CODE_MOUSE_SIDE_1,
+                hotkeyLabel = "Mouse-4",
+                xRatio = 0.50f,
+                yRatio = 0.50f,
+                stepsJson = com.example.data.model.MacroStepCodec.encode(steps)
+            )
+        )
+        bridge.updateMapping(listOf(macroNode), 1000, 1000, KeyLabelMapper.CODE_MOUSE_MIDDLE)
+        bridge.setGameInForeground(true)
+
+        // Trigger macro with Mouse-4
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_SIDE DOWN")
+        testDispatcher.scheduler.runCurrent()
+
+        // t=0..40ms: Step 1 TAP is down at (250, 500)
+        assertNotNull("Step 1 click must press down immediately", dispatcher.slotAllocator.get("${InputDispatcher.OWNER_MACRO_PREFIX}node_91"))
+        val down1 = sink.commands.last { it.startsWith("D ") }
+        assertEquals(250f, down1.split(' ')[2].toFloat(), 1f)
+
+        // Advance to t=50ms: Step 1 lifted, now sitting inside 150ms custom delay BEFORE Step 2 swipe
+        testDispatcher.scheduler.advanceTimeBy(50L)
+        testDispatcher.scheduler.runCurrent()
+        assertNull("Step 1 must lift before custom delay completes", dispatcher.slotAllocator.get("${InputDispatcher.OWNER_MACRO_PREFIX}node_91"))
+        val downsBeforeSwipe = sink.commands.count { it.startsWith("D ") }
+        assertEquals(1, downsBeforeSwipe)
+
+        // Advance another 100ms (total 150ms -> still 40ms short of 40+150=190ms): Step 2 must NOT start early
+        testDispatcher.scheduler.advanceTimeBy(100L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals("Custom delay between Click and Swipe must be respected", 1, sink.commands.count { it.startsWith("D ") })
+
+        // Advance 50ms (total 200ms -> past 190ms): Step 2 SWIPE starts at (500, 500)
+        testDispatcher.scheduler.advanceTimeBy(50L)
+        testDispatcher.scheduler.runCurrent()
+        assertEquals("Step 2 swipe must start after custom delay", 2, sink.commands.count { it.startsWith("D ") })
+        assertNotNull(dispatcher.slotAllocator.get("${InputDispatcher.OWNER_MACRO_PREFIX}node_91"))
+
+        // Finish swipe + 80ms delay + final click (100 + 80 + 30 + buffer = 240ms)
+        testDispatcher.scheduler.advanceTimeBy(240L)
+        testDispatcher.scheduler.runCurrent()
+        assertNull(dispatcher.slotAllocator.get("${InputDispatcher.OWNER_MACRO_PREFIX}node_91"))
+        val totalDowns = sink.commands.count { it.startsWith("D ") }
+        assertEquals("All 3 macro actions (Click -> Swipe -> Click) must execute", 3, totalDowns)
+        val lastDown = sink.commands.last { it.startsWith("D ") }
+        assertEquals(900f, lastDown.split(' ')[2].toFloat(), 1f)
+
+        // Release Mouse-4, then verify rapid double-retrigger does NOT orphan or cancel the second run's pointer
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_SIDE UP")
+        sink.commands.clear()
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_SIDE DOWN")
+        testDispatcher.scheduler.advanceTimeBy(10L)
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_SIDE UP")
+        bridge.processEvdevLine("/dev/input/event2: EV_KEY BTN_SIDE DOWN")
+        testDispatcher.scheduler.advanceTimeBy(15L)
+        testDispatcher.scheduler.runCurrent()
+        assertNotNull("Retriggered macro pointer must stay active and not be killed by first run's cancellation", dispatcher.slotAllocator.get("${InputDispatcher.OWNER_MACRO_PREFIX}node_91"))
+    }
 }
+

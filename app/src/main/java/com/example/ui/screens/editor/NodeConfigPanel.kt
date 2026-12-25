@@ -77,7 +77,8 @@ fun NodeConfigPanel(
     onDelete: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    diagnostics: InputBridgeDiagnostics? = null
+    diagnostics: InputBridgeDiagnostics? = null,
+    hasSeparateViewNode: Boolean = false
 ) {
     val config = remember(node) { node.resolveControlConfig() }
     var captureTarget by remember { mutableStateOf<String?>(null) }
@@ -156,6 +157,7 @@ fun NodeConfigPanel(
                 )
                 is FireViewConfig -> FireViewSettingsPanel(
                     config = config,
+                    hasSeparateViewNode = hasSeparateViewNode,
                     onChange = { next -> onUpdate { it.withControlConfig(next) } },
                     onRequestCapture = { captureTarget = it },
                     onShowHelp = { t, m -> helpMessage = t to m }
@@ -344,9 +346,13 @@ fun NodeConfigPanel(
                 "switchMouse" -> "Set View Activation Hotkey"
                 "resetView" -> "Set Reset View Hotkey"
                 "switchSens" -> "Set Switch Sensitivity Hotkey"
-                "fireViewTrigger" -> "Capture Trigger for Fire + View"
+                "fireViewLook" -> "Capture Camera View Input (Move Mouse or Press Key)"
+                "fireViewTrigger" -> "Capture Fire Trigger for Fire + View"
+                "fireViewToggleMode" -> "Set View Mode Toggle Hotkey"
+                "fireViewReset" -> "Set Reset View Hotkey"
                 else -> "Assign Key / Mouse (${node.label})"
             },
+            allowMouseMove = target == "viewInput" || target == "fireViewLook",
             onPicked = { code, label ->
                 onUpdate { current ->
                     when (val curCfg = current.resolveControlConfig()) {
@@ -364,7 +370,12 @@ fun NodeConfigPanel(
                             "switchSens" -> current.withControlConfig(curCfg.copy(switchSensitivityHotkey = label))
                             else -> current
                         }
-                        is FireViewConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                        is FireViewConfig -> when (target) {
+                            "fireViewLook" -> current.withControlConfig(curCfg.copy(viewInputCode = code, viewInputLabel = label))
+                            "fireViewToggleMode" -> current.withControlConfig(curCfg.copy(switchMouseHotkey = label))
+                            "fireViewReset" -> current.withControlConfig(curCfg.copy(resetViewHotkey = label))
+                            else -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                        }
                         is TapConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
                         is HoldConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
                         is RepeatedTapConfig -> current.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))

@@ -113,10 +113,10 @@ class ViewAimEngine {
             rawMinY = t * screenHeight
             rawMaxY = b * screenHeight
         } else {
-            rawMinX = screenWidth * 0.06f
-            rawMaxX = screenWidth * 0.96f
-            rawMinY = screenHeight * 0.06f
-            rawMaxY = screenHeight * 0.94f
+            rawMinX = screenWidth * 0.02f
+            rawMaxX = screenWidth * 0.98f
+            rawMinY = screenHeight * 0.02f
+            rawMaxY = screenHeight * 0.98f
         }
 
         // Guarantee the placed fire button is always inside the active drag bounds.

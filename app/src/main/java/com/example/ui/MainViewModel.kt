@@ -12,6 +12,7 @@ import com.example.data.model.AppPreferences
 import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.CustomCursorStyle
 import com.example.data.model.EnginePreference
+import com.example.data.model.FireViewConfig
 import com.example.data.model.FpsViewConfig
 import com.example.data.model.GameEntry
 import com.example.data.model.InputBridgeDiagnostics
@@ -23,6 +24,7 @@ import com.example.data.model.PresetTemplate
 import com.example.data.model.SystemStatusSnapshot
 import com.example.data.model.resolveControlConfig
 import com.example.data.model.withControlConfig
+import com.example.data.model.withSyncedAnchor
 import com.example.engine.DeviceRegistry
 import com.example.engine.GameInputBridge
 import com.example.engine.PrivilegeManager
@@ -318,6 +320,11 @@ class MainViewModel(
      */
     fun addBattlegroundTemplate(tmpl: BattlegroundButtonTemplate) {
         val state = _editorState.value
+        val starterMacroJson = if (tmpl.componentType == com.example.data.model.ComponentType.MACRO) {
+            com.example.data.model.MacroStepCodec.defaultStarterMacro(tmpl.defaultX, tmpl.defaultY)
+        } else {
+            "[]"
+        }
         val newNode = KeyNode(
             profileId = state.profileId,
             componentType = tmpl.componentType,
@@ -326,12 +333,17 @@ class MainViewModel(
             hotkeyLabel = tmpl.defaultHotkeyLabel,
             xRatio = tmpl.defaultX,
             yRatio = tmpl.defaultY,
-            endXRatio = (tmpl.defaultX + 0.14f).coerceAtMost(0.94f),
+            endXRatio = (tmpl.defaultX + 0.18f).coerceAtMost(0.94f),
             endYRatio = tmpl.defaultY,
             radiusDp = tmpl.defaultRadiusDp,
             touchType = tmpl.defaultTouchType,
             colorTag = tmpl.defaultColor,
+            swipeDurationMs = 180,
+            swipeSpeed = 1.0f,
+            swipeSensitivity = 1.0f,
+            macroStepsJson = starterMacroJson,
             switchMouseDisplay = tmpl.componentType == com.example.data.model.ComponentType.FPS_VIEW ||
+                tmpl.componentType == com.example.data.model.ComponentType.FIRE_VIEW ||
                 tmpl.componentType == com.example.data.model.ComponentType.MOUSE_PICK ||
                 tmpl.label == "Backpack" || tmpl.label == "Map"
         )
@@ -347,13 +359,63 @@ class MainViewModel(
         )
     }
 
+    fun addEmptyNodeAt(xRatio: Float, yRatio: Float) {
+        val state = _editorState.value
+        val newNode = KeyNode(
+            profileId = state.profileId,
+            componentType = com.example.data.model.ComponentType.TOUCH,
+            label = "Key",
+            hotkeyCode = 0,
+            hotkeyLabel = "Unset",
+            xRatio = xRatio.coerceIn(0.04f, 0.96f),
+            yRatio = yRatio.coerceIn(0.06f, 0.94f),
+            radiusDp = 24f,
+            touchType = com.example.data.model.TouchBehaviorType.TAP,
+            colorTag = com.example.data.model.NodeColorTag.CYAN
+        )
+        val updated = state.nodes + newNode
+        val newIndex = updated.lastIndex
+        _editorState.value = state.copy(
+            nodes = updated,
+            selectedNodeIndex = newIndex,
+            isConfigPanelOpen = false,
+            pendingCaptureNodeIndex = newIndex,
+            isAddComponentDialogOpen = false,
+            hasUnsavedChanges = true
+        )
+    }
+
     fun bindCapturedHotkey(index: Int, code: Int, label: String) {
         updateNode(index) { node ->
             when (val cfg = node.resolveControlConfig()) {
                 is FpsViewConfig -> node.withControlConfig(
                     cfg.copy(inputBindingCode = code, inputBindingLabel = label)
                 )
-                else -> node.copy(hotkeyCode = code, hotkeyLabel = label)
+                is FireViewConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                is com.example.data.model.SwipeConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                is com.example.data.model.MacroConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                is com.example.data.model.TapConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                is com.example.data.model.HoldConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                is com.example.data.model.RepeatedTapConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                is com.example.data.model.MousePickConfig -> node.withControlConfig(
+                    cfg.copy(mouseButtonCode = code, mouseButtonLabel = label)
+                )
+                is com.example.data.model.AimScopeConfig -> node.withControlConfig(
+                    cfg.copy(hotkeyCode = code, hotkeyLabel = label)
+                )
+                else -> node.copy(hotkeyCode = code, hotkeyLabel = label, configJson = "")
             }
         }
         _editorState.value = _editorState.value.copy(pendingCaptureNodeIndex = null)
@@ -368,14 +430,55 @@ class MainViewModel(
         val state = _editorState.value
         if (index !in state.nodes.indices) return
         val updated = state.nodes.toMutableList()
-        val n = updated[index]
-        val dx = xRatio - n.xRatio
-        val dy = yRatio - n.yRatio
-        updated[index] = n.copy(
-            xRatio = xRatio.coerceIn(0.04f, 0.96f),
-            yRatio = yRatio.coerceIn(0.06f, 0.94f),
-            endXRatio = (n.endXRatio + dx).coerceIn(0.04f, 0.96f),
-            endYRatio = (n.endYRatio + dy).coerceIn(0.06f, 0.94f)
+        updated[index] = updated[index].withSyncedAnchor(
+            newXRatio = xRatio,
+            newYRatio = yRatio,
+            shiftSwipeEnd = false
+        )
+        _editorState.value = state.copy(nodes = updated, hasUnsavedChanges = true)
+    }
+
+    fun moveSwipeEnd(index: Int, endXRatio: Float, endYRatio: Float) {
+        val state = _editorState.value
+        if (index !in state.nodes.indices) return
+        val n = state.nodes[index]
+        val ex = endXRatio.coerceIn(0.03f, 0.97f)
+        val ey = endYRatio.coerceIn(0.05f, 0.95f)
+        val updatedNode = when (val cfg = n.resolveControlConfig()) {
+            is com.example.data.model.SwipeConfig -> n.withControlConfig(
+                cfg.copy(endXRatio = ex, endYRatio = ey)
+            )
+            else -> n.copy(endXRatio = ex, endYRatio = ey)
+        }
+        val updated = state.nodes.toMutableList()
+        updated[index] = updatedNode
+        _editorState.value = state.copy(nodes = updated, hasUnsavedChanges = true)
+    }
+
+    fun moveMacroStepPoint(
+        nodeIndex: Int,
+        stepIndex: Int,
+        isEnd: Boolean,
+        xRatio: Float,
+        yRatio: Float
+    ) {
+        val state = _editorState.value
+        if (nodeIndex !in state.nodes.indices) return
+        val n = state.nodes[nodeIndex]
+        val cfg = n.resolveControlConfig() as? com.example.data.model.MacroConfig ?: return
+        val steps = com.example.data.model.MacroStepCodec.parse(cfg.stepsJson).toMutableList()
+        if (stepIndex !in steps.indices) return
+        val cur = steps[stepIndex]
+        val nx = xRatio.coerceIn(0.03f, 0.97f)
+        val ny = yRatio.coerceIn(0.05f, 0.95f)
+        steps[stepIndex] = if (isEnd) {
+            cur.copy(endXRatio = nx, endYRatio = ny)
+        } else {
+            cur.copy(xRatio = nx, yRatio = ny)
+        }
+        val updated = state.nodes.toMutableList()
+        updated[nodeIndex] = n.withControlConfig(
+            cfg.copy(stepsJson = com.example.data.model.MacroStepCodec.encode(steps))
         )
         _editorState.value = state.copy(nodes = updated, hasUnsavedChanges = true)
     }

@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.data.model.ActiveEngineState
 import com.example.data.model.MacroStep
+import com.example.data.model.MacroStepCodec
 import com.example.data.model.SystemCursorState
 import com.example.data.model.TouchRippleEvent
 import kotlinx.coroutines.CoroutineScope
@@ -13,11 +14,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Low-level command transport interface enabling deterministic unit testing
@@ -221,6 +222,8 @@ class InputDispatcher(
     private val dispatchLock = Any()
     private val activeLoopJobs = ConcurrentHashMap<String, Job>()
     private val activeMacroJobs = ConcurrentHashMap<String, Job>()
+    private val latestRunIdByKey = ConcurrentHashMap<String, Long>()
+    private val macroRunSeq = AtomicLong(0L)
     private val activeTapJobs = ConcurrentHashMap<String, Job>()
 
     @Volatile
@@ -406,20 +409,26 @@ class InputDispatcher(
         y1: Int,
         x2: Int,
         y2: Int,
-        durationMs: Int
+        durationMs: Int,
+        onInjection: () -> Unit = {}
     ): Boolean {
         if (!sink.isReady || !isInjectionAllowed) return false
         val fullKey = "$OWNER_SWIPE_PREFIX$ownerKey"
+        val runId = macroRunSeq.incrementAndGet()
+        latestRunIdByKey[fullKey] = runId
         activeMacroJobs.remove(fullKey)?.cancel()
+        pointerUp(fullKey)
         val dur = durationMs.coerceIn(16, 2000)
-        val steps = (dur / 10).coerceIn(2, 24)
+        val steps = (dur / 8).coerceIn(3, 32)
         val stepDelay = (dur / steps).toLong().coerceAtLeast(4L)
         activeMacroJobs[fullKey] = scope.launch {
             try {
-                if (!isInjectionAllowed) return@launch
-                pointerDown(fullKey, PointerScope.SWIPE_MACRO, x1.toFloat(), y1.toFloat())
+                if (!isInjectionAllowed || latestRunIdByKey[fullKey] != runId) return@launch
+                if (pointerDown(fullKey, PointerScope.SWIPE_MACRO, x1.toFloat(), y1.toFloat())) {
+                    onInjection()
+                }
                 for (i in 1..steps) {
-                    if (!isActive || !isInjectionAllowed) break
+                    if (!isActive || !isInjectionAllowed || latestRunIdByKey[fullKey] != runId) break
                     val t = i.toFloat() / steps.toFloat()
                     val mx = x1 + (x2 - x1) * t
                     val my = y1 + (y2 - y1) * t
@@ -428,8 +437,10 @@ class InputDispatcher(
                 }
             } finally {
                 withContext(NonCancellable) {
-                    pointerUp(fullKey, x2.toFloat(), y2.toFloat())
-                    activeMacroJobs.remove(fullKey)
+                    if (latestRunIdByKey[fullKey] == runId) {
+                        pointerUp(fullKey, x2.toFloat(), y2.toFloat())
+                        activeMacroJobs.remove(fullKey)
+                    }
                 }
             }
         }
@@ -640,11 +651,14 @@ class InputDispatcher(
 
     fun stopMacro(ownerKey: String) {
         val fullKey = "$OWNER_MACRO_PREFIX$ownerKey"
+        latestRunIdByKey[fullKey] = macroRunSeq.incrementAndGet()
         activeMacroJobs.remove(fullKey)?.cancel()
         pointerUp(fullKey)
     }
 
     fun stopAll() {
+        macroRunSeq.incrementAndGet()
+        latestRunIdByKey.clear()
         activeLoopJobs.values.forEach { it.cancel() }
         activeLoopJobs.clear()
         activeMacroJobs.values.forEach { it.cancel() }
@@ -665,11 +679,14 @@ class InputDispatcher(
         val steps = parseMacroSteps(stepsJson)
         if (steps.isEmpty()) return false
         val fullKey = "$OWNER_MACRO_PREFIX$ownerKey"
-        stopMacro(ownerKey)
+        val runId = macroRunSeq.incrementAndGet()
+        latestRunIdByKey[fullKey] = runId
+        activeMacroJobs.remove(fullKey)?.cancel()
+        pointerUp(fullKey)
         activeMacroJobs[fullKey] = scope.launch {
             try {
                 for (step in steps) {
-                    if (!isActive || !isInjectionAllowed) break
+                    if (!isActive || !isInjectionAllowed || latestRunIdByKey[fullKey] != runId) break
                     when (step.type.uppercase()) {
                         "DELAY" -> delay(step.durationMs.toLong().coerceIn(5L, 5000L))
                         "SWIPE" -> {
@@ -678,57 +695,51 @@ class InputDispatcher(
                             val ex = (step.endXRatio * screenWidth)
                             val ey = (step.endYRatio * screenHeight)
                             val dur = step.durationMs.coerceIn(16, 2000)
-                            val segs = (dur / 10).coerceIn(2, 20)
+                            val segs = (dur / 8).coerceIn(3, 30)
                             val segDelay = (dur / segs).toLong().coerceAtLeast(4L)
-                            if (!isInjectionAllowed) break
+                            if (!isInjectionAllowed || latestRunIdByKey[fullKey] != runId) break
                             if (pointerDown(fullKey, PointerScope.SWIPE_MACRO, sx, sy)) onInjection()
                             for (i in 1..segs) {
-                                if (!isActive || !isInjectionAllowed) break
+                                if (!isActive || !isInjectionAllowed || latestRunIdByKey[fullKey] != runId) break
                                 val t = i.toFloat() / segs.toFloat()
                                 pointerMove(fullKey, sx + (ex - sx) * t, sy + (ey - sy) * t)
                                 delay(segDelay)
                             }
-                            pointerUp(fullKey, ex, ey)
+                            if (latestRunIdByKey[fullKey] == runId) {
+                                pointerUp(fullKey, ex, ey)
+                            }
+                            if (step.delayAfterMs > 0 && isActive && isInjectionAllowed && latestRunIdByKey[fullKey] == runId) {
+                                delay(step.delayAfterMs.toLong().coerceIn(5L, 5000L))
+                            }
                         }
                         else -> {
                             val tx = (step.xRatio * screenWidth)
                             val ty = (step.yRatio * screenHeight)
+                            if (!isInjectionAllowed || latestRunIdByKey[fullKey] != runId) break
                             if (pointerDown(fullKey, PointerScope.SWIPE_MACRO, tx, ty)) onInjection()
-                            delay(step.durationMs.toLong().coerceIn(10L, 300L))
-                            pointerUp(fullKey, tx, ty)
+                            delay(step.durationMs.toLong().coerceIn(10L, 500L))
+                            if (latestRunIdByKey[fullKey] == runId) {
+                                pointerUp(fullKey, tx, ty)
+                            }
+                            if (step.delayAfterMs > 0 && isActive && isInjectionAllowed && latestRunIdByKey[fullKey] == runId) {
+                                delay(step.delayAfterMs.toLong().coerceIn(5L, 5000L))
+                            }
                         }
                     }
                 }
             } finally {
                 withContext(NonCancellable) {
-                    pointerUp(fullKey)
-                    activeMacroJobs.remove(fullKey)
+                    if (latestRunIdByKey[fullKey] == runId) {
+                        pointerUp(fullKey)
+                        activeMacroJobs.remove(fullKey)
+                    }
                 }
             }
         }
         return true
     }
 
-    fun parseMacroSteps(json: String): List<MacroStep> {
-        return runCatching {
-            val arr = JSONArray(json)
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    add(
-                        MacroStep(
-                            type = o.optString("type", "TAP"),
-                            xRatio = o.optDouble("xRatio", 0.5).toFloat(),
-                            yRatio = o.optDouble("yRatio", 0.5).toFloat(),
-                            endXRatio = o.optDouble("endXRatio", 0.5).toFloat(),
-                            endYRatio = o.optDouble("endYRatio", 0.5).toFloat(),
-                            durationMs = o.optInt("durationMs", 60)
-                        )
-                    )
-                }
-            }
-        }.getOrDefault(emptyList())
-    }
+    fun parseMacroSteps(json: String): List<MacroStep> = MacroStepCodec.parse(json)
 
     private fun sendRaw(cmd: String): Boolean {
         val ok = sink.send(cmd)

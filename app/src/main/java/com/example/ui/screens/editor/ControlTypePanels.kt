@@ -7,11 +7,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -34,6 +42,8 @@ import com.example.data.model.HoldBehavior
 import com.example.data.model.HoldConfig
 import com.example.data.model.InputBridgeDiagnostics
 import com.example.data.model.MacroConfig
+import com.example.data.model.MacroStep
+import com.example.data.model.MacroStepCodec
 import com.example.data.model.MouseDisplayPosition
 import com.example.data.model.MousePickActivation
 import com.example.data.model.MousePickConfig
@@ -49,6 +59,7 @@ import com.example.data.model.TouchBehaviorType
 import com.example.ui.theme.KfAmberWarning
 import com.example.ui.theme.KfCyanAccent
 import com.example.ui.theme.KfEmeraldConnected
+import com.example.ui.theme.KfMagentaMacro
 import com.example.ui.theme.KfMidnight
 import com.example.ui.theme.KfTextPrimary
 import kotlin.math.roundToInt
@@ -464,11 +475,20 @@ fun NormalTapSettingsPanel(
         options = listOf(
             TouchBehaviorType.TAP to "Tap",
             TouchBehaviorType.DOWN_UP_TAP to "Down/Up",
-            TouchBehaviorType.UP_TRIGGER to "On Release"
+            TouchBehaviorType.UP_TRIGGER to "On Release",
+            TouchBehaviorType.COOLDOWN_06 to "0.6 mode"
         ),
         selected = config.tapBehavior,
-        onSelect = { onChange(config.copy(tapBehavior = it)) }
+        onSelect = { onChange(config.copy(tapBehavior = it)) },
+        scrollable = true
     )
+    if (config.tapBehavior == TouchBehaviorType.COOLDOWN_06) {
+        ConfigInfoCard(
+            title = "0.6 mode Active",
+            body = "Fires once per 0.6 seconds. Extra triggers inside the 0.6s window (such as multiple scroll-up ticks per flick) are ignored so Sprint stays engaged cleanly.",
+            accent = KfCyanAccent
+        )
+    }
 
     StepperSliderRow("Press Delay (ms)", config.pressDelayMs.toFloat(), 0f..500f, "${config.pressDelayMs} ms", 5f, onChange = {
         onChange(config.copy(pressDelayMs = it.roundToInt()))
@@ -690,8 +710,49 @@ fun SwipeSettingsPanel(
     onChange: (SwipeConfig) -> Unit,
     onRequestCapture: (String) -> Unit
 ) {
-    ConfigSectionLabel("Swipe Gesture")
-    HotkeyBindRow("Trigger Hotkey", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
+    ConfigSectionLabel("Swipe Trigger & Path")
+    HotkeyBindRow(
+        "Trigger Key / Mouse",
+        config.hotkeyLabel,
+        onModify = { onRequestCapture("primary") },
+        testTag = "swipe_bind_trigger"
+    )
+    ConfigInfoCard(
+        title = "Draggable Swipe Tape Stripe",
+        body = "Drag the Start (S) badge and END handle directly on the canvas to set exact swipe points. Sensitivity scales swipe reach and Speed scales travel rate."
+    )
+
+    ConfigSectionLabel("Speed & Sensitivity")
+    val effectiveMs = (config.durationMs / config.speedMultiplier.coerceIn(0.25f, 4.0f))
+        .roundToInt()
+        .coerceIn(16, 2000)
+    StepperSliderRow(
+        label = "Swipe Speed (${effectiveMs} ms actual)",
+        value = config.speedMultiplier,
+        range = 0.25f..4.0f,
+        displayText = String.format("%.2fx", config.speedMultiplier),
+        step = 0.1f,
+        onChange = { onChange(config.copy(speedMultiplier = it.coerceIn(0.25f, 4.0f))) }
+    )
+    StepperSliderRow(
+        label = "Swipe Sensitivity",
+        value = config.sensitivity,
+        range = 0.25f..3.0f,
+        displayText = String.format("%.2fx", config.sensitivity),
+        step = 0.1f,
+        onChange = { onChange(config.copy(sensitivity = it.coerceIn(0.25f, 3.0f))) }
+    )
+    StepperSliderRow(
+        label = "Base Duration (ms)",
+        value = config.durationMs.toFloat(),
+        range = 20f..1500f,
+        displayText = "${config.durationMs} ms",
+        step = 20f,
+        onChange = { onChange(config.copy(durationMs = it.roundToInt().coerceIn(20, 1500))) }
+    )
+
+    ConfigDashedDivider()
+    ConfigSectionLabel("Start & End Coordinates")
     StepperSliderRow("Start X (%)", config.startXRatio * 100f, 3f..97f, "${(config.startXRatio * 100).roundToInt()}%", 1f, onChange = {
         onChange(config.copy(startXRatio = (it / 100f).coerceIn(0.03f, 0.97f)))
     })
@@ -704,9 +765,19 @@ fun SwipeSettingsPanel(
     StepperSliderRow("End Y (%)", config.endYRatio * 100f, 5f..95f, "${(config.endYRatio * 100).roundToInt()}%", 1f, onChange = {
         onChange(config.copy(endYRatio = (it / 100f).coerceIn(0.05f, 0.95f)))
     })
-    StepperSliderRow("Swipe Duration (ms)", config.durationMs.toFloat(), 30f..1500f, "${config.durationMs} ms", 20f, onChange = {
-        onChange(config.copy(durationMs = it.roundToInt()))
-    })
+    WhiteActionButton(
+        text = "Swap Start ↔ End",
+        onClick = {
+            onChange(
+                config.copy(
+                    startXRatio = config.endXRatio,
+                    startYRatio = config.endYRatio,
+                    endXRatio = config.startXRatio,
+                    endYRatio = config.startYRatio
+                )
+            )
+        }
+    )
 }
 
 @Composable
@@ -715,41 +786,297 @@ fun MacroSettingsPanel(
     onChange: (MacroConfig) -> Unit,
     onRequestCapture: (String) -> Unit
 ) {
-    ConfigSectionLabel("Macro Sequence")
-    HotkeyBindRow("Trigger Hotkey", config.hotkeyLabel, onModify = { onRequestCapture("primary") })
-    OutlinedTextField(
-        value = config.stepsJson,
-        onValueChange = { onChange(config.copy(stepsJson = it)) },
-        minLines = 3,
-        maxLines = 5,
-        textStyle = MaterialTheme.typography.labelSmall,
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = KfCyanAccent,
-            unfocusedBorderColor = Color.White.copy(alpha = 0.35f),
-            focusedTextColor = KfTextPrimary,
-            unfocusedTextColor = KfTextPrimary
-        ),
-        modifier = Modifier.fillMaxWidth()
+    val steps = MacroStepCodec.parse(config.stepsJson)
+    val totalMs = MacroStepCodec.totalDurationMs(steps)
+
+    fun commitSteps(next: List<MacroStep>) {
+        onChange(config.copy(stepsJson = MacroStepCodec.encode(next)))
+    }
+
+    ConfigSectionLabel("Macro Trigger & Combo Builder")
+    HotkeyBindRow(
+        "Trigger Key / Mouse",
+        config.hotkeyLabel,
+        onModify = { onRequestCapture("primary") },
+        testTag = "macro_bind_trigger"
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    ConfigInfoCard(
+        title = "${steps.size} Steps • $totalMs ms Total",
+        body = "Add multiple Clicks and Swipes with custom delays between each action. Drag numbered pins directly on the screen to position them over game buttons."
+    )
+
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         WhiteActionButton(
-            text = "+ Append Tap",
+            text = "+ Click",
             onClick = {
-                val clean = config.stepsJson.trim().removeSuffix("]").trimEnd(',')
-                val prefix = if (clean.length <= 1) "[" else "$clean,"
-                val appended = """$prefix{"type":"TAP","xRatio":0.5,"yRatio":0.5,"durationMs":40}]"""
-                onChange(config.copy(stepsJson = appended))
-            }
+                val offset = ((steps.size % 4) * 0.05f)
+                val sx = (config.xRatio + offset).coerceIn(0.08f, 0.92f)
+                val sy = (config.yRatio + (if (steps.size % 2 == 0) -0.04f else 0.06f)).coerceIn(0.10f, 0.90f)
+                commitSteps(
+                    steps + MacroStep(
+                        type = "TAP",
+                        xRatio = sx,
+                        yRatio = sy,
+                        durationMs = 40,
+                        delayAfterMs = 60
+                    )
+                )
+            },
+            modifier = Modifier.weight(1f),
+            testTag = "macro_add_click"
         )
         WhiteActionButton(
-            text = "+ Delay 50ms",
+            text = "+ Swipe",
             onClick = {
-                val clean = config.stepsJson.trim().removeSuffix("]").trimEnd(',')
-                val prefix = if (clean.length <= 1) "[" else "$clean,"
-                val appended = """$prefix{"type":"DELAY","durationMs":50}]"""
-                onChange(config.copy(stepsJson = appended))
-            }
+                val sx = (config.xRatio - 0.06f).coerceIn(0.06f, 0.80f)
+                val ex = (sx + 0.16f).coerceIn(0.12f, 0.94f)
+                commitSteps(
+                    steps + MacroStep(
+                        type = "SWIPE",
+                        xRatio = sx,
+                        yRatio = config.yRatio,
+                        endXRatio = ex,
+                        endYRatio = config.yRatio,
+                        durationMs = 140,
+                        delayAfterMs = 60
+                    )
+                )
+            },
+            modifier = Modifier.weight(1f),
+            testTag = "macro_add_swipe"
         )
+        WhiteActionButton(
+            text = "+ Wait",
+            onClick = {
+                commitSteps(steps + MacroStep(type = "DELAY", durationMs = 100))
+            },
+            modifier = Modifier.weight(1f),
+            testTag = "macro_add_delay"
+        )
+    }
+
+    if (steps.isEmpty()) {
+        Text(
+            text = "No macro steps yet. Tap + Click or + Swipe above to build your sequence.",
+            style = MaterialTheme.typography.bodySmall,
+            color = KfTextPrimary.copy(alpha = 0.78f)
+        )
+    } else {
+        steps.forEachIndexed { idx, step ->
+            val kind = step.type.uppercase()
+            val accent = when (kind) {
+                "SWIPE" -> KfAmberWarning
+                "DELAY" -> KfCyanAccent
+                else -> KfMagentaMacro
+            }
+            val title = when (kind) {
+                "SWIPE" -> "#${idx + 1} SWIPE (${(step.xRatio * 100).roundToInt()}%,${(step.yRatio * 100).roundToInt()}% → ${(step.endXRatio * 100).roundToInt()}%,${(step.endYRatio * 100).roundToInt()}%)"
+                "DELAY" -> "#${idx + 1} WAIT"
+                else -> "#${idx + 1} CLICK (${(step.xRatio * 100).roundToInt()}%, ${(step.yRatio * 100).roundToInt()}%)"
+            }
+
+            Surface(
+                color = KfMidnight.copy(alpha = 0.56f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accent,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (idx > 0) {
+                            IconButton(
+                                onClick = {
+                                    val mutable = steps.toMutableList()
+                                    val item = mutable.removeAt(idx)
+                                    mutable.add(idx - 1, item)
+                                    commitSteps(mutable)
+                                }
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move step up", tint = KfTextPrimary)
+                            }
+                        }
+                        if (idx < steps.lastIndex) {
+                            IconButton(
+                                onClick = {
+                                    val mutable = steps.toMutableList()
+                                    val item = mutable.removeAt(idx)
+                                    mutable.add(idx + 1, item)
+                                    commitSteps(mutable)
+                                }
+                            ) {
+                                Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move step down", tint = KfTextPrimary)
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                val mutable = steps.toMutableList()
+                                mutable.removeAt(idx)
+                                commitSteps(mutable)
+                            }
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove step", tint = KfAmberWarning)
+                        }
+                    }
+
+                    when (kind) {
+                        "DELAY" -> {
+                            StepperSliderRow(
+                                label = "Wait Delay (ms)",
+                                value = step.durationMs.toFloat(),
+                                range = 10f..3000f,
+                                displayText = "${step.durationMs} ms",
+                                step = 10f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(durationMs = v.roundToInt().coerceIn(10, 3000))
+                                    commitSteps(mutable)
+                                }
+                            )
+                        }
+                        "SWIPE" -> {
+                            StepperSliderRow(
+                                label = "Swipe Duration (ms)",
+                                value = step.durationMs.toFloat(),
+                                range = 20f..1500f,
+                                displayText = "${step.durationMs} ms",
+                                step = 20f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(durationMs = v.roundToInt().coerceIn(20, 1500))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "Delay After Swipe (ms)",
+                                value = step.delayAfterMs.toFloat(),
+                                range = 0f..3000f,
+                                displayText = "${step.delayAfterMs} ms",
+                                step = 20f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(delayAfterMs = v.roundToInt().coerceIn(0, 3000))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "Start X (%)",
+                                value = step.xRatio * 100f,
+                                range = 3f..97f,
+                                displayText = "${(step.xRatio * 100).roundToInt()}%",
+                                step = 1f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(xRatio = (v / 100f).coerceIn(0.03f, 0.97f))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "Start Y (%)",
+                                value = step.yRatio * 100f,
+                                range = 5f..95f,
+                                displayText = "${(step.yRatio * 100).roundToInt()}%",
+                                step = 1f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(yRatio = (v / 100f).coerceIn(0.05f, 0.95f))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "End X (%)",
+                                value = step.endXRatio * 100f,
+                                range = 3f..97f,
+                                displayText = "${(step.endXRatio * 100).roundToInt()}%",
+                                step = 1f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(endXRatio = (v / 100f).coerceIn(0.03f, 0.97f))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "End Y (%)",
+                                value = step.endYRatio * 100f,
+                                range = 5f..95f,
+                                displayText = "${(step.endYRatio * 100).roundToInt()}%",
+                                step = 1f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(endYRatio = (v / 100f).coerceIn(0.05f, 0.95f))
+                                    commitSteps(mutable)
+                                }
+                            )
+                        }
+                        else -> {
+                            StepperSliderRow(
+                                label = "Click Hold (ms)",
+                                value = step.durationMs.toFloat(),
+                                range = 10f..400f,
+                                displayText = "${step.durationMs} ms",
+                                step = 10f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(durationMs = v.roundToInt().coerceIn(10, 400))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "Delay After Click (ms)",
+                                value = step.delayAfterMs.toFloat(),
+                                range = 0f..3000f,
+                                displayText = "${step.delayAfterMs} ms",
+                                step = 20f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(delayAfterMs = v.roundToInt().coerceIn(0, 3000))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "Click X (%)",
+                                value = step.xRatio * 100f,
+                                range = 3f..97f,
+                                displayText = "${(step.xRatio * 100).roundToInt()}%",
+                                step = 1f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(xRatio = (v / 100f).coerceIn(0.03f, 0.97f))
+                                    commitSteps(mutable)
+                                }
+                            )
+                            StepperSliderRow(
+                                label = "Click Y (%)",
+                                value = step.yRatio * 100f,
+                                range = 5f..95f,
+                                displayText = "${(step.yRatio * 100).roundToInt()}%",
+                                step = 1f,
+                                onChange = { v ->
+                                    val mutable = steps.toMutableList()
+                                    mutable[idx] = step.copy(yRatio = (v / 100f).coerceIn(0.05f, 0.95f))
+                                    commitSteps(mutable)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -761,11 +1088,12 @@ fun MacroSettingsPanel(
 @Composable
 fun FireViewSettingsPanel(
     config: FireViewConfig,
+    hasSeparateViewNode: Boolean = false,
     onChange: (FireViewConfig) -> Unit,
     onRequestCapture: (String) -> Unit,
     onShowHelp: (String, String) -> Unit
 ) {
-    ConfigSectionLabel("Fire + View (Drag-Fire)")
+    ConfigSectionLabel("Dual Input Bindings (View + Fire)")
     Surface(
         color = KfAmberWarning.copy(alpha = 0.14f),
         shape = RoundedCornerShape(10.dp),
@@ -773,7 +1101,7 @@ fun FireViewSettingsPanel(
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(
-            text = "While held, pauses VIEW, holds fire at this button, and routes mouse movement directly to drag-aim smoothly.",
+            text = "Input 1 drives normal camera view (even if FPS View is deleted). Input 2 holds Fire at this button and drags camera smoothly without lifting until released.",
             style = MaterialTheme.typography.bodySmall,
             color = KfTextPrimary.copy(alpha = 0.92f),
             modifier = Modifier.padding(10.dp)
@@ -781,9 +1109,17 @@ fun FireViewSettingsPanel(
     }
 
     HotkeyBindRow(
-        label = "Fire + View Trigger",
+        label = "1. Camera View Input",
+        valueLabel = config.viewInputLabel.ifBlank { "Mouse-Move" },
+        onModify = { onRequestCapture("fireViewLook") },
+        onClear = { onChange(config.copy(viewInputCode = -8, viewInputLabel = "Mouse-Move")) },
+        testTag = "fire_view_bind_look"
+    )
+    HotkeyBindRow(
+        label = "2. Fire Trigger (Hold + Drag)",
         valueLabel = config.hotkeyLabel.ifBlank { "Mouse-L" },
-        onModify = { onRequestCapture("fireViewTrigger") }
+        onModify = { onRequestCapture("fireViewTrigger") },
+        testTag = "fire_view_bind_fire"
     )
 
     StepperSliderRow(
@@ -804,21 +1140,50 @@ fun FireViewSettingsPanel(
     )
 
     ConfigDashedDivider()
-    ConfigSectionLabel("Camera Feel During Fire")
+    ConfigSectionLabel("View Mode & Cursor Replacement")
 
+    HotkeyBindRow(
+        label = "View Mode Toggle Hotkey",
+        valueLabel = config.switchMouseHotkey.ifBlank { "Unset" },
+        onModify = { onRequestCapture("fireViewToggleMode") },
+        onClear = { onChange(config.copy(switchMouseHotkey = "")) }
+    )
+    HotkeyBindRow(
+        label = "Reset View Hotkey",
+        valueLabel = config.resetViewHotkey.ifBlank { "Unset" },
+        onModify = { onRequestCapture("fireViewReset") },
+        onClear = { onChange(config.copy(resetViewHotkey = "")) }
+    )
     ConfigSwitchRow(
-        label = "Use FPS View Sensitivity",
-        checked = config.useViewSensitivity,
-        onCheckedChange = { onChange(config.copy(useViewSensitivity = it)) },
-        onHelp = {
-            onShowHelp(
-                "Use FPS View Sensitivity",
-                "When enabled, Fire + View inherits the exact sensitivity, ADS scope override, inversion, speed, and smoothing from your FPS View button for an invisible handoff."
-            )
-        }
+        label = "Hide Cursor in View Mode",
+        checked = config.hidePointerInViewMode,
+        onCheckedChange = { onChange(config.copy(hidePointerInViewMode = it)) }
+    )
+    Text("Cursor Restore Position (Outside View Mode)", style = MaterialTheme.typography.bodyMedium, color = KfTextPrimary)
+    ConfigSegmentedRow(
+        options = MouseDisplayPosition.entries.map { it to it.label },
+        selected = config.mouseDisplayPosition,
+        onSelect = { onChange(config.copy(mouseDisplayPosition = it)) }
     )
 
-    if (!config.useViewSensitivity) {
+    ConfigDashedDivider()
+    ConfigSectionLabel("Camera Sensitivity & Feel")
+
+    if (hasSeparateViewNode) {
+        ConfigSwitchRow(
+            label = "Match Separate FPS View Sensitivity",
+            checked = config.useViewSensitivity,
+            onCheckedChange = { onChange(config.copy(useViewSensitivity = it)) },
+            onHelp = {
+                onShowHelp(
+                    "Match Separate FPS View Sensitivity",
+                    "When enabled and an FPS View button is present, Fire + View inherits its sensitivity, ADS scope override, inversion, speed, and smoothing for an invisible handoff. Delete FPS View or turn this off to tune Fire + View directly."
+                )
+            }
+        )
+    }
+
+    if (!hasSeparateViewNode || !config.useViewSensitivity) {
         StepperSliderRow(
             label = "Horizontal Sensitivity (X)",
             value = config.sensitivityX.toFloat(),
@@ -839,9 +1204,25 @@ fun FireViewSettingsPanel(
             label = "Camera Speed",
             value = config.cameraSpeed,
             range = 0.3f..2.5f,
-            displayText = "${(config.cameraSpeed * 100).roundToInt()}%",
+            displayText = String.format("%.2fx", config.cameraSpeed),
             step = 0.05f,
             onChange = { onChange(config.copy(cameraSpeed = it.coerceIn(0.3f, 2.5f))) }
+        )
+        StepperSliderRow(
+            label = "Mouse Acceleration",
+            value = config.mouseAcceleration,
+            range = 0f..3.0f,
+            displayText = String.format("%.2f", config.mouseAcceleration),
+            step = 0.1f,
+            onChange = { onChange(config.copy(mouseAcceleration = it.coerceIn(0f, 3.0f))) }
+        )
+        StepperSliderRow(
+            label = "Counter Acceleration",
+            value = config.counterAcceleration,
+            range = 0f..15f,
+            displayText = String.format("%.1f", config.counterAcceleration),
+            step = 0.5f,
+            onChange = { onChange(config.copy(counterAcceleration = it.coerceIn(0f, 15f))) }
         )
         ConfigSwitchRow(
             label = "Invert X Axis",

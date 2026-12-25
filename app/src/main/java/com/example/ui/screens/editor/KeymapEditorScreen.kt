@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,7 +67,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
@@ -88,21 +92,31 @@ import com.example.data.model.BattlegroundButtonTemplate
 import com.example.data.model.ComponentType
 import com.example.data.model.InputBridgeDiagnostics
 import com.example.data.model.KeyNode
+import com.example.data.model.MacroStepCodec
 import com.example.data.model.NodeColorTag
 import com.example.data.model.TouchBehaviorType
+import com.example.data.model.resolveControlConfig
+import com.example.data.model.SwipeConfig
+import com.example.data.model.MacroConfig
 import com.example.engine.KeyLabelMapper
 import com.example.ui.EditorUiState
 import com.example.ui.components.colorForNodeTag
+import com.example.ui.theme.KfAmberWarning
 import com.example.ui.theme.KfConfigBlue
 import com.example.ui.theme.KfCyanAccent
 import com.example.ui.theme.KfEmeraldConnected
 import com.example.ui.theme.KfIndigoBright
 import com.example.ui.theme.KfIndigoPrimary
 import com.example.ui.theme.KfMagentaDeep
+import com.example.ui.theme.KfMagentaMacro
 import com.example.ui.theme.KfMidnight
 import com.example.ui.theme.KfPanelSurface
 import com.example.ui.theme.KfTextPrimary
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 @Composable
 fun KeymapEditorScreen(
@@ -111,12 +125,15 @@ fun KeymapEditorScreen(
     onOpenNodeSettings: (Int) -> Unit,
     onCloseNodeSettings: () -> Unit,
     onMoveNode: (Int, Float, Float) -> Unit,
+    onMoveSwipeEnd: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    onMoveMacroStepPoint: (Int, Int, Boolean, Float, Float) -> Unit = { _, _, _, _, _ -> },
     onResizeNode: (Int, Float) -> Unit,
     onUpdateNode: (Int, (KeyNode) -> KeyNode) -> Unit,
     onDeleteNode: (Int) -> Unit,
     onOpenAddDialog: () -> Unit,
     onCloseAddDialog: () -> Unit,
     onAddTemplate: (BattlegroundButtonTemplate) -> Unit,
+    onLongPressEmptyCanvas: (Float, Float) -> Unit = { _, _ -> },
     onBindCapturedHotkey: (Int, Int, String) -> Unit,
     onDismissAutoCapture: () -> Unit,
     onToggleTestMode: () -> Unit,
@@ -204,10 +221,103 @@ fun KeymapEditorScreen(
 
             state.nodes.forEach { n ->
                 if (n.componentType == ComponentType.SWIPE) {
-                    val start = Offset(n.xRatio * size.width, n.yRatio * size.height)
-                    val end = Offset(n.endXRatio * size.width, n.endYRatio * size.height)
-                    drawLine(colorForNodeTag(n.colorTag).copy(alpha = 0.85f), start, end, 4f)
-                    drawCircle(colorForNodeTag(n.colorTag), 8f, end)
+                    val cfg = n.resolveControlConfig() as? SwipeConfig
+                    val sx = (cfg?.startXRatio ?: n.xRatio) * size.width
+                    val sy = (cfg?.startYRatio ?: n.yRatio) * size.height
+                    val ex = (cfg?.endXRatio ?: n.endXRatio) * size.width
+                    val ey = (cfg?.endYRatio ?: n.endYRatio) * size.height
+                    val start = Offset(sx, sy)
+                    val end = Offset(ex, ey)
+                    val stripeColor = colorForNodeTag(n.colorTag)
+                    // Outer tape ribbon
+                    drawLine(
+                        color = stripeColor.copy(alpha = 0.24f),
+                        start = start,
+                        end = end,
+                        strokeWidth = 28f,
+                        cap = StrokeCap.Round
+                    )
+                    // Tape stripe diagonal/dashed spine
+                    drawLine(
+                        color = stripeColor.copy(alpha = 0.92f),
+                        start = start,
+                        end = end,
+                        strokeWidth = 10f,
+                        cap = StrokeCap.Butt,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                    )
+                    // Directional arrowhead near end
+                    val dx = ex - sx
+                    val dy = ey - sy
+                    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                    if (dist > 28f) {
+                        val angle = atan2(dy.toDouble(), dx.toDouble())
+                        val headLen = 18f
+                        val wing = Math.toRadians(28.0)
+                        val p1 = Offset(
+                            ex - headLen * cos(angle - wing).toFloat(),
+                            ey - headLen * sin(angle - wing).toFloat()
+                        )
+                        val p2 = Offset(
+                            ex - headLen * cos(angle + wing).toFloat(),
+                            ey - headLen * sin(angle + wing).toFloat()
+                        )
+                        drawPath(
+                            path = Path().apply {
+                                moveTo(p1.x, p1.y)
+                                lineTo(ex, ey)
+                                lineTo(p2.x, p2.y)
+                            },
+                            color = Color.White,
+                            style = Stroke(width = 4f, cap = StrokeCap.Round)
+                        )
+                    }
+                }
+                if (n.componentType == ComponentType.MACRO) {
+                    val mCfg = n.resolveControlConfig() as? MacroConfig
+                    val steps = MacroStepCodec.parse(mCfg?.stepsJson ?: n.macroStepsJson)
+                    var prevPoint = Offset(n.xRatio * size.width, n.yRatio * size.height)
+                    steps.forEach { step ->
+                        when (step.type.uppercase()) {
+                            "TAP" -> {
+                                val pt = Offset(step.xRatio * size.width, step.yRatio * size.height)
+                                drawLine(
+                                    color = KfMagentaMacro.copy(alpha = 0.48f),
+                                    start = prevPoint,
+                                    end = pt,
+                                    strokeWidth = 2.5f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                                )
+                                prevPoint = pt
+                            }
+                            "SWIPE" -> {
+                                val sPt = Offset(step.xRatio * size.width, step.yRatio * size.height)
+                                val ePt = Offset(step.endXRatio * size.width, step.endYRatio * size.height)
+                                drawLine(
+                                    color = KfMagentaMacro.copy(alpha = 0.48f),
+                                    start = prevPoint,
+                                    end = sPt,
+                                    strokeWidth = 2.5f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                                )
+                                drawLine(
+                                    color = KfAmberWarning.copy(alpha = 0.28f),
+                                    start = sPt,
+                                    end = ePt,
+                                    strokeWidth = 18f,
+                                    cap = StrokeCap.Round
+                                )
+                                drawLine(
+                                    color = KfAmberWarning.copy(alpha = 0.92f),
+                                    start = sPt,
+                                    end = ePt,
+                                    strokeWidth = 6f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+                                )
+                                prevPoint = ePt
+                            }
+                        }
+                    }
                 }
                 if (n.componentType == ComponentType.FPS_VIEW && n.customViewFrame) {
                     val left = n.viewFrameLeft * size.width
@@ -279,7 +389,18 @@ fun KeymapEditorScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .clickable(interactionSource = null, indication = null) { onSelectNode(null) }
+                .pointerInput(state.isTestMode) {
+                    detectTapGestures(
+                        onTap = { onSelectNode(null) },
+                        onLongPress = { offset ->
+                            if (!state.isTestMode) {
+                                val w = size.width.toFloat().coerceAtLeast(1f)
+                                val h = size.height.toFloat().coerceAtLeast(1f)
+                                onLongPressEmptyCanvas(offset.x / w, offset.y / h)
+                            }
+                        }
+                    )
+                }
         ) {
             val canvasWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
             val canvasHeightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
@@ -402,6 +523,148 @@ fun KeymapEditorScreen(
                         }
                     }
                 }
+
+                // Draggable Swipe END Handle connected by the tape stripe
+                if (node.componentType == ComponentType.SWIPE && !state.isTestMode) {
+                    val sCfg = node.resolveControlConfig() as? SwipeConfig
+                    val endX = sCfg?.endXRatio ?: node.endXRatio
+                    val endY = sCfg?.endYRatio ?: node.endYRatio
+                    val endHandleTouchPx = with(density) { 48.dp.toPx() }
+                    val endPosX = (endX * canvasWidthPx - endHandleTouchPx / 2f).roundToInt()
+                    val endPosY = (endY * canvasHeightPx - endHandleTouchPx / 2f).roundToInt()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .offset { IntOffset(endPosX, endPosY) }
+                            .minimumInteractiveComponentSize()
+                            .size(48.dp)
+                            .pointerInput(index, canvasWidthPx, canvasHeightPx, endX, endY) {
+                                detectDragGestures(
+                                    onDragStart = { onSelectNode(index) },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val curX = endX * canvasWidthPx + dragAmount.x
+                                        val curY = endY * canvasHeightPx + dragAmount.y
+                                        onMoveSwipeEnd(
+                                            index,
+                                            (curX / canvasWidthPx).coerceIn(0.03f, 0.97f),
+                                            (curY / canvasHeightPx).coerceIn(0.05f, 0.95f)
+                                        )
+                                    }
+                                )
+                            }
+                            .clickable { onSelectNode(index) }
+                            .testTag("editor_swipe_end_$index")
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colorForNodeTag(node.colorTag),
+                            border = BorderStroke(2.dp, Color.White),
+                            shadowElevation = 6.dp,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "END",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = KfMidnight,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Draggable Macro Step Pins (Clicks & Swipes) on canvas
+                if (node.componentType == ComponentType.MACRO && !state.isTestMode) {
+                    val mCfg = node.resolveControlConfig() as? MacroConfig
+                    val steps = MacroStepCodec.parse(mCfg?.stepsJson ?: node.macroStepsJson)
+                    val pinTouchPx = with(density) { 48.dp.toPx() }
+                    steps.forEachIndexed { stepIdx, step ->
+                        val stepKind = step.type.uppercase()
+                        if (stepKind == "TAP" || stepKind == "SWIPE") {
+                            val pinX = (step.xRatio * canvasWidthPx - pinTouchPx / 2f).roundToInt()
+                            val pinY = (step.yRatio * canvasHeightPx - pinTouchPx / 2f).roundToInt()
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .offset { IntOffset(pinX, pinY) }
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
+                                    .pointerInput(index, stepIdx, canvasWidthPx, canvasHeightPx, step.xRatio, step.yRatio) {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectNode(index) },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                val nx = ((step.xRatio * canvasWidthPx + dragAmount.x) / canvasWidthPx).coerceIn(0.03f, 0.97f)
+                                                val ny = ((step.yRatio * canvasHeightPx + dragAmount.y) / canvasHeightPx).coerceIn(0.05f, 0.95f)
+                                                onMoveMacroStepPoint(index, stepIdx, false, nx, ny)
+                                            }
+                                        )
+                                    }
+                                    .clickable { onSelectNode(index) }
+                                    .testTag("editor_macro_pin_${index}_$stepIdx")
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (stepKind == "SWIPE") KfAmberWarning else KfMagentaMacro,
+                                    border = BorderStroke(1.5.dp, Color.White),
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = if (stepKind == "SWIPE") "${stepIdx + 1}S" else "#${stepIdx + 1}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (stepKind == "SWIPE") {
+                            val endPinX = (step.endXRatio * canvasWidthPx - pinTouchPx / 2f).roundToInt()
+                            val endPinY = (step.endYRatio * canvasHeightPx - pinTouchPx / 2f).roundToInt()
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .offset { IntOffset(endPinX, endPinY) }
+                                    .minimumInteractiveComponentSize()
+                                    .size(48.dp)
+                                    .pointerInput(index, stepIdx, canvasWidthPx, canvasHeightPx, step.endXRatio, step.endYRatio) {
+                                        detectDragGestures(
+                                            onDragStart = { onSelectNode(index) },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                val nx = ((step.endXRatio * canvasWidthPx + dragAmount.x) / canvasWidthPx).coerceIn(0.03f, 0.97f)
+                                                val ny = ((step.endYRatio * canvasHeightPx + dragAmount.y) / canvasHeightPx).coerceIn(0.05f, 0.95f)
+                                                onMoveMacroStepPoint(index, stepIdx, true, nx, ny)
+                                            }
+                                        )
+                                    }
+                                    .clickable { onSelectNode(index) }
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = KfMidnight,
+                                    border = BorderStroke(2.dp, KfAmberWarning),
+                                    shadowElevation = 4.dp,
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${stepIdx + 1}E",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = KfAmberWarning,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -471,7 +734,7 @@ fun KeymapEditorScreen(
                     text = if (state.isTestMode) {
                         state.lastTriggeredLabel ?: "Test Mode: press keyboard keys or tap nodes"
                     } else {
-                        "${state.gameName} • ${state.nodes.size} controls • tap node then ⚙ to customize"
+                        "${state.gameName} • ${state.nodes.size} controls • hold empty space to add"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = KfTextPrimary,
@@ -490,12 +753,14 @@ fun KeymapEditorScreen(
                 modifier = Modifier.align(Alignment.CenterEnd)
             ) {
                 if (selectedNode != null && state.selectedNodeIndex != null) {
+                    val hasSeparateView = state.nodes.any { it.enabled && it.componentType == ComponentType.FPS_VIEW }
                     NodeConfigPanel(
                         node = selectedNode,
                         onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
                         onDelete = { onDeleteNode(state.selectedNodeIndex) },
                         onClose = onCloseNodeSettings,
                         diagnostics = diagnostics,
+                        hasSeparateViewNode = hasSeparateView,
                         modifier = Modifier
                             .fillMaxWidth(0.46f)
                             .fillMaxHeight()
@@ -510,12 +775,14 @@ fun KeymapEditorScreen(
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 if (selectedNode != null && state.selectedNodeIndex != null) {
+                    val hasSeparateView = state.nodes.any { it.enabled && it.componentType == ComponentType.FPS_VIEW }
                     NodeConfigPanel(
                         node = selectedNode,
                         onUpdate = { fn -> onUpdateNode(state.selectedNodeIndex, fn) },
                         onDelete = { onDeleteNode(state.selectedNodeIndex) },
                         onClose = onCloseNodeSettings,
                         diagnostics = diagnostics,
+                        hasSeparateViewNode = hasSeparateView,
                         modifier = Modifier
                             .fillMaxWidth()
                             .fillMaxHeight(0.60f)
@@ -539,6 +806,7 @@ fun KeymapEditorScreen(
         val addedNode = state.nodes[captureIdx]
         HotkeyCaptureDialog(
             title = "Bind Key/Mouse for \"${addedNode.label}\"",
+            allowMouseMove = addedNode.componentType == ComponentType.FPS_VIEW,
             onPicked = { code, label -> onBindCapturedHotkey(captureIdx, code, label) },
             onDismiss = onDismissAutoCapture
         )
@@ -696,11 +964,35 @@ private fun OverlayNodeBadge(
             }
             ComponentType.FREE_LOOK -> Icon(Icons.Rounded.Visibility, contentDescription = "Free look", tint = accent, modifier = Modifier.size(20.dp))
             ComponentType.MOUSE_SCROLL -> Icon(Icons.Rounded.Mouse, contentDescription = "Mouse scroll", tint = accent, modifier = Modifier.size(20.dp))
-            ComponentType.SWIPE -> Icon(Icons.Rounded.Swipe, contentDescription = "Swipe", tint = accent, modifier = Modifier.size(20.dp))
+            ComponentType.SWIPE -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                ) {
+                    Icon(Icons.Rounded.Swipe, contentDescription = "Swipe", tint = accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = node.hotkeyLabel.ifBlank { "SWIPE" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "START",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        maxLines = 1
+                    )
+                }
+            }
             ComponentType.MACRO -> {
+                val stepCount = MacroStepCodec.parse((node.resolveControlConfig() as? MacroConfig)?.stepsJson ?: node.macroStepsJson).size
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.AutoMode, contentDescription = "Macro", tint = KfTextPrimary, modifier = Modifier.size(16.dp))
-                    Text(node.hotkeyLabel, style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, maxLines = 1)
+                    Text(node.hotkeyLabel.ifBlank { "Unset" }, style = MaterialTheme.typography.labelSmall, color = KfTextPrimary, maxLines = 1)
+                    Text("${stepCount}x", style = MaterialTheme.typography.labelSmall, color = accent, maxLines = 1)
                 }
             }
             else -> {
@@ -716,6 +1008,7 @@ private fun OverlayNodeBadge(
                     val modeShort = when (node.touchType) {
                         TouchBehaviorType.LOOP_TAP -> "LOOP"
                         TouchBehaviorType.HOLD -> "HOLD"
+                        TouchBehaviorType.COOLDOWN_06 -> "0.6s"
                         else -> node.label.take(6)
                     }
                     Text(

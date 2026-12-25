@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import android.view.KeyEvent
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -111,6 +112,8 @@ data class FpsViewConfig(
 }
 
 data class FireViewConfig(
+    val viewInputCode: Int = -8, // KeyLabelMapper.CODE_MOUSE_MOVE
+    val viewInputLabel: String = "Mouse-Move",
     val hotkeyCode: Int = -1, // KeyLabelMapper.CODE_MOUSE_LEFT
     val hotkeyLabel: String = "Mouse-L",
     val xRatio: Float = 0.85f,
@@ -121,7 +124,19 @@ data class FireViewConfig(
     val invertX: Boolean = false,
     val invertY: Boolean = false,
     val cameraSpeed: Float = 1.0f,
+    val mouseAcceleration: Float = 0.0f,
+    val counterAcceleration: Float = 6.0f,
     val smoothAimCurve: Boolean = true,
+    val preventViewFreeze: Boolean = true,
+    val onlyReleaseAtEdge: Boolean = false,
+    val switchMouseHotkey: String = "Mouse-M",
+    val resetViewHotkey: String = "Return",
+    val switchSensitivityHotkey: String = "",
+    val switchSensitivityMode: SensitivitySwitchMode = SensitivitySwitchMode.LONG_PRESS,
+    val switchedSensitivityX: Int = 260,
+    val switchedSensitivityY: Int = 260,
+    val hidePointerInViewMode: Boolean = true,
+    val mouseDisplayPosition: MouseDisplayPosition = MouseDisplayPosition.CENTER,
     val keepFiringAtEdge: Boolean = true,
     val customDragBounds: Boolean = false,
     val boundsLeft: Float = 0.08f,
@@ -205,11 +220,13 @@ data class AimScopeConfig(
 data class SwipeConfig(
     val hotkeyCode: Int = 0,
     val hotkeyLabel: String = "Unset",
-    val startXRatio: Float = 0.5f,
-    val startYRatio: Float = 0.5f,
+    val startXRatio: Float = 0.45f,
+    val startYRatio: Float = 0.50f,
     val endXRatio: Float = 0.65f,
-    val endYRatio: Float = 0.5f,
-    val durationMs: Int = 180
+    val endYRatio: Float = 0.50f,
+    val durationMs: Int = 180,
+    val speedMultiplier: Float = 1.0f,
+    val sensitivity: Float = 1.0f
 ) : ControlConfig {
     override val kind: ControlSettingsKind get() = ControlSettingsKind.SWIPE
 }
@@ -281,6 +298,8 @@ object ControlConfigCodec {
                 o.put("mouseDisplayPosition", config.mouseDisplayPosition.name)
             }
             is FireViewConfig -> {
+                o.put("viewInputCode", config.viewInputCode)
+                o.put("viewInputLabel", config.viewInputLabel)
                 o.put("hotkeyCode", config.hotkeyCode)
                 o.put("hotkeyLabel", config.hotkeyLabel)
                 o.put("xRatio", config.xRatio.toDouble())
@@ -291,7 +310,19 @@ object ControlConfigCodec {
                 o.put("invertX", config.invertX)
                 o.put("invertY", config.invertY)
                 o.put("cameraSpeed", config.cameraSpeed.toDouble())
+                o.put("mouseAcceleration", config.mouseAcceleration.toDouble())
+                o.put("counterAcceleration", config.counterAcceleration.toDouble())
                 o.put("smoothAimCurve", config.smoothAimCurve)
+                o.put("preventViewFreeze", config.preventViewFreeze)
+                o.put("onlyReleaseAtEdge", config.onlyReleaseAtEdge)
+                o.put("switchMouseHotkey", config.switchMouseHotkey)
+                o.put("resetViewHotkey", config.resetViewHotkey)
+                o.put("switchSensitivityHotkey", config.switchSensitivityHotkey)
+                o.put("switchSensitivityMode", config.switchSensitivityMode.name)
+                o.put("switchedSensitivityX", config.switchedSensitivityX)
+                o.put("switchedSensitivityY", config.switchedSensitivityY)
+                o.put("hidePointerInViewMode", config.hidePointerInViewMode)
+                o.put("mouseDisplayPosition", config.mouseDisplayPosition.name)
                 o.put("keepFiringAtEdge", config.keepFiringAtEdge)
                 o.put("customDragBounds", config.customDragBounds)
                 o.put("boundsLeft", config.boundsLeft.toDouble())
@@ -362,6 +393,8 @@ object ControlConfigCodec {
                 o.put("endXRatio", config.endXRatio.toDouble())
                 o.put("endYRatio", config.endYRatio.toDouble())
                 o.put("durationMs", config.durationMs)
+                o.put("speedMultiplier", config.speedMultiplier.toDouble())
+                o.put("sensitivity", config.sensitivity.toDouble())
             }
             is MacroConfig -> {
                 o.put("hotkeyCode", config.hotkeyCode)
@@ -438,6 +471,8 @@ object ControlConfigCodec {
                     }.getOrDefault(fallbackNode.mouseDisplayPosition)
                 )
                 ControlSettingsKind.FIRE_VIEW -> FireViewConfig(
+                    viewInputCode = o.optInt("viewInputCode", -8),
+                    viewInputLabel = o.optString("viewInputLabel", "Mouse-Move"),
                     hotkeyCode = o.optInt("hotkeyCode", fallbackNode.hotkeyCode),
                     hotkeyLabel = o.optString("hotkeyLabel", fallbackNode.hotkeyLabel.ifBlank { "Mouse-L" }),
                     xRatio = o.optDouble("xRatio", fallbackNode.xRatio.toDouble()).toFloat().coerceIn(0.03f, 0.97f),
@@ -448,7 +483,23 @@ object ControlConfigCodec {
                     invertX = o.optBoolean("invertX", false),
                     invertY = o.optBoolean("invertY", false),
                     cameraSpeed = o.optDouble("cameraSpeed", 1.0).toFloat().coerceIn(0.3f, 2.5f),
+                    mouseAcceleration = o.optDouble("mouseAcceleration", fallbackNode.mouseAcceleration.toDouble()).toFloat().coerceIn(0f, 3.0f),
+                    counterAcceleration = o.optDouble("counterAcceleration", fallbackNode.counterAcceleration.toDouble()).toFloat().coerceIn(0f, 15f),
                     smoothAimCurve = o.optBoolean("smoothAimCurve", fallbackNode.smoothAimCurve),
+                    preventViewFreeze = o.optBoolean("preventViewFreeze", fallbackNode.preventViewFreeze),
+                    onlyReleaseAtEdge = o.optBoolean("onlyReleaseAtEdge", fallbackNode.onlyReleaseAtEdge),
+                    switchMouseHotkey = o.optString("switchMouseHotkey", fallbackNode.switchMouseHotkey),
+                    resetViewHotkey = o.optString("resetViewHotkey", fallbackNode.resetViewHotkey),
+                    switchSensitivityHotkey = o.optString("switchSensitivityHotkey", fallbackNode.switchSensitivityHotkey),
+                    switchSensitivityMode = runCatching {
+                        SensitivitySwitchMode.valueOf(o.optString("switchSensitivityMode", fallbackNode.switchSensitivityMode.name))
+                    }.getOrDefault(fallbackNode.switchSensitivityMode),
+                    switchedSensitivityX = o.optInt("switchedSensitivityX", fallbackNode.switchedSensitivityX).coerceIn(1, 1000),
+                    switchedSensitivityY = o.optInt("switchedSensitivityY", fallbackNode.switchedSensitivityY).coerceIn(1, 1000),
+                    hidePointerInViewMode = o.optBoolean("hidePointerInViewMode", true),
+                    mouseDisplayPosition = runCatching {
+                        MouseDisplayPosition.valueOf(o.optString("mouseDisplayPosition", fallbackNode.mouseDisplayPosition.name))
+                    }.getOrDefault(fallbackNode.mouseDisplayPosition),
                     keepFiringAtEdge = o.optBoolean("keepFiringAtEdge", true),
                     customDragBounds = o.optBoolean("customDragBounds", fallbackNode.customViewFrame),
                     boundsLeft = o.optDouble("boundsLeft", 0.08).toFloat().coerceIn(0.02f, 0.85f),
@@ -466,7 +517,10 @@ object ControlConfigCodec {
                     tapBehavior = runCatching {
                         TouchBehaviorType.valueOf(o.optString("tapBehavior", TouchBehaviorType.TAP.name))
                     }.getOrDefault(TouchBehaviorType.TAP).takeIf {
-                        it == TouchBehaviorType.TAP || it == TouchBehaviorType.DOWN_UP_TAP || it == TouchBehaviorType.UP_TRIGGER
+                        it == TouchBehaviorType.TAP ||
+                            it == TouchBehaviorType.DOWN_UP_TAP ||
+                            it == TouchBehaviorType.UP_TRIGGER ||
+                            it == TouchBehaviorType.COOLDOWN_06
                     } ?: TouchBehaviorType.TAP,
                     pressDelayMs = o.optInt("pressDelayMs", fallbackNode.pressDelayMs).coerceIn(0, 500),
                     releaseDelayMs = o.optInt("releaseDelayMs", fallbackNode.releaseDelayMs.coerceAtLeast(10)).coerceIn(10, 500)
@@ -536,7 +590,9 @@ object ControlConfigCodec {
                     startYRatio = o.optDouble("startYRatio", fallbackNode.yRatio.toDouble()).toFloat().coerceIn(0.05f, 0.95f),
                     endXRatio = o.optDouble("endXRatio", fallbackNode.endXRatio.toDouble()).toFloat().coerceIn(0.03f, 0.97f),
                     endYRatio = o.optDouble("endYRatio", fallbackNode.endYRatio.toDouble()).toFloat().coerceIn(0.05f, 0.95f),
-                    durationMs = o.optInt("durationMs", fallbackNode.swipeDurationMs).coerceIn(30, 1500)
+                    durationMs = o.optInt("durationMs", fallbackNode.swipeDurationMs).coerceIn(20, 1500),
+                    speedMultiplier = o.optDouble("speedMultiplier", fallbackNode.swipeSpeed.toDouble()).toFloat().coerceIn(0.25f, 4.0f),
+                    sensitivity = o.optDouble("sensitivity", fallbackNode.swipeSensitivity.toDouble()).toFloat().coerceIn(0.25f, 3.0f)
                 )
                 ControlSettingsKind.MACRO -> MacroConfig(
                     hotkeyCode = o.optInt("hotkeyCode", fallbackNode.hotkeyCode),
@@ -582,13 +638,27 @@ object ControlConfigCodec {
             mouseDisplayPosition = node.mouseDisplayPosition
         )
         ComponentType.FIRE_VIEW -> FireViewConfig(
+            viewInputCode = -8,
+            viewInputLabel = "Mouse-Move",
             hotkeyCode = if (node.hotkeyCode != 0) node.hotkeyCode else -1,
             hotkeyLabel = node.hotkeyLabel.ifBlank { "Mouse-L" },
             xRatio = node.xRatio.coerceIn(0.03f, 0.97f),
             yRatio = node.yRatio.coerceIn(0.05f, 0.95f),
             sensitivityX = node.sensitivityX.coerceIn(1, 1000),
             sensitivityY = node.sensitivityY.coerceIn(1, 1000),
+            mouseAcceleration = node.mouseAcceleration.coerceIn(0f, 3.0f),
+            counterAcceleration = node.counterAcceleration.coerceIn(0f, 15f),
             smoothAimCurve = node.smoothAimCurve,
+            preventViewFreeze = node.preventViewFreeze,
+            onlyReleaseAtEdge = node.onlyReleaseAtEdge,
+            switchMouseHotkey = node.switchMouseHotkey,
+            resetViewHotkey = node.resetViewHotkey,
+            switchSensitivityHotkey = node.switchSensitivityHotkey,
+            switchSensitivityMode = node.switchSensitivityMode,
+            switchedSensitivityX = node.switchedSensitivityX.coerceIn(1, 1000),
+            switchedSensitivityY = node.switchedSensitivityY.coerceIn(1, 1000),
+            hidePointerInViewMode = if (node.configJson.isBlank()) true else node.switchMouseDisplay,
+            mouseDisplayPosition = node.mouseDisplayPosition,
             customDragBounds = node.customViewFrame,
             boundsLeft = if (node.customViewFrame) node.viewFrameLeft.coerceIn(0.02f, 0.85f) else 0.08f,
             boundsTop = if (node.customViewFrame) node.viewFrameTop.coerceIn(0.02f, 0.80f) else 0.08f,
@@ -624,7 +694,9 @@ object ControlConfigCodec {
             startYRatio = node.yRatio,
             endXRatio = node.endXRatio,
             endYRatio = node.endYRatio,
-            durationMs = node.swipeDurationMs
+            durationMs = node.swipeDurationMs.coerceIn(20, 1500),
+            speedMultiplier = node.swipeSpeed.coerceIn(0.25f, 4.0f),
+            sensitivity = node.swipeSensitivity.coerceIn(0.25f, 3.0f)
         )
         ComponentType.MACRO -> MacroConfig(
             hotkeyCode = node.hotkeyCode,
@@ -665,7 +737,10 @@ object ControlConfigCodec {
                 maxDurationMs = node.loopMaxDurationMs,
                 cancelBehavior = RepeatCancelBehavior.IMMEDIATE_STOP
             )
-            TouchBehaviorType.TAP, TouchBehaviorType.DOWN_UP_TAP, TouchBehaviorType.UP_TRIGGER -> TapConfig(
+            TouchBehaviorType.TAP,
+            TouchBehaviorType.DOWN_UP_TAP,
+            TouchBehaviorType.UP_TRIGGER,
+            TouchBehaviorType.COOLDOWN_06 -> TapConfig(
                 hotkeyCode = node.hotkeyCode,
                 hotkeyLabel = node.hotkeyLabel,
                 xRatio = node.xRatio,
@@ -725,7 +800,19 @@ fun KeyNode.withControlConfig(config: ControlConfig): KeyNode {
             yRatio = config.yRatio.coerceIn(0.05f, 0.95f),
             sensitivityX = config.sensitivityX.coerceIn(1, 1000),
             sensitivityY = config.sensitivityY.coerceIn(1, 1000),
+            mouseAcceleration = config.mouseAcceleration.coerceIn(0f, 3.0f),
+            counterAcceleration = config.counterAcceleration.coerceIn(0f, 15f),
             smoothAimCurve = config.smoothAimCurve,
+            preventViewFreeze = config.preventViewFreeze,
+            onlyReleaseAtEdge = config.onlyReleaseAtEdge,
+            switchMouseHotkey = config.switchMouseHotkey,
+            resetViewHotkey = config.resetViewHotkey,
+            switchSensitivityHotkey = config.switchSensitivityHotkey,
+            switchSensitivityMode = config.switchSensitivityMode,
+            switchedSensitivityX = config.switchedSensitivityX.coerceIn(1, 1000),
+            switchedSensitivityY = config.switchedSensitivityY.coerceIn(1, 1000),
+            switchMouseDisplay = config.hidePointerInViewMode,
+            mouseDisplayPosition = config.mouseDisplayPosition,
             customViewFrame = config.customDragBounds,
             viewFrameLeft = config.boundsLeft.coerceIn(0.02f, 0.85f),
             viewFrameTop = config.boundsTop.coerceIn(0.02f, 0.80f),
@@ -797,7 +884,9 @@ fun KeyNode.withControlConfig(config: ControlConfig): KeyNode {
             yRatio = config.startYRatio.coerceIn(0.05f, 0.95f),
             endXRatio = config.endXRatio.coerceIn(0.03f, 0.97f),
             endYRatio = config.endYRatio.coerceIn(0.05f, 0.95f),
-            swipeDurationMs = config.durationMs.coerceIn(30, 1500),
+            swipeDurationMs = config.durationMs.coerceIn(20, 1500),
+            swipeSpeed = config.speedMultiplier.coerceIn(0.25f, 4.0f),
+            swipeSensitivity = config.sensitivity.coerceIn(0.25f, 3.0f),
             configJson = encoded
         )
         is MacroConfig -> copy(
@@ -809,4 +898,113 @@ fun KeyNode.withControlConfig(config: ControlConfig): KeyNode {
             configJson = encoded
         )
     }
+}
+
+object MacroStepCodec {
+    fun parse(json: String): List<MacroStep> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val type = o.optString("type", "TAP").uppercase()
+                    val defaultDur = when (type) {
+                        "SWIPE" -> 140
+                        "DELAY" -> 60
+                        else -> 40
+                    }
+                    add(
+                        MacroStep(
+                            type = type,
+                            xRatio = o.optDouble("xRatio", 0.5).toFloat().coerceIn(0.02f, 0.98f),
+                            yRatio = o.optDouble("yRatio", 0.5).toFloat().coerceIn(0.03f, 0.97f),
+                            endXRatio = o.optDouble("endXRatio", 0.64).toFloat().coerceIn(0.02f, 0.98f),
+                            endYRatio = o.optDouble("endYRatio", 0.5).toFloat().coerceIn(0.03f, 0.97f),
+                            durationMs = o.optInt("durationMs", defaultDur).coerceIn(10, 5000),
+                            delayAfterMs = o.optInt("delayAfterMs", 0).coerceIn(0, 5000)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun encode(steps: List<MacroStep>): String {
+        val arr = JSONArray()
+        steps.forEach { s ->
+            val o = JSONObject()
+            o.put("type", s.type.uppercase())
+            when (s.type.uppercase()) {
+                "DELAY" -> {
+                    o.put("durationMs", s.durationMs.coerceIn(5, 5000))
+                }
+                "SWIPE" -> {
+                    o.put("xRatio", s.xRatio.coerceIn(0.02f, 0.98f).toDouble())
+                    o.put("yRatio", s.yRatio.coerceIn(0.03f, 0.97f).toDouble())
+                    o.put("endXRatio", s.endXRatio.coerceIn(0.02f, 0.98f).toDouble())
+                    o.put("endYRatio", s.endYRatio.coerceIn(0.03f, 0.97f).toDouble())
+                    o.put("durationMs", s.durationMs.coerceIn(16, 2000))
+                    o.put("delayAfterMs", s.delayAfterMs.coerceIn(0, 5000))
+                }
+                else -> {
+                    o.put("xRatio", s.xRatio.coerceIn(0.02f, 0.98f).toDouble())
+                    o.put("yRatio", s.yRatio.coerceIn(0.03f, 0.97f).toDouble())
+                    o.put("durationMs", s.durationMs.coerceIn(10, 500))
+                    o.put("delayAfterMs", s.delayAfterMs.coerceIn(0, 5000))
+                }
+            }
+            arr.put(o)
+        }
+        return arr.toString()
+    }
+
+    fun totalDurationMs(steps: List<MacroStep>): Int {
+        return steps.sumOf { s ->
+            when (s.type.uppercase()) {
+                "DELAY" -> s.durationMs
+                else -> s.durationMs + s.delayAfterMs
+            }
+        }
+    }
+
+    fun defaultStarterMacro(xRatio: Float, yRatio: Float): String {
+        val x1 = (xRatio - 0.06f).coerceIn(0.08f, 0.88f)
+        val x2 = (xRatio + 0.08f).coerceIn(0.12f, 0.92f)
+        return encode(
+            listOf(
+                MacroStep(type = "TAP", xRatio = x1, yRatio = yRatio, durationMs = 40, delayAfterMs = 80),
+                MacroStep(type = "TAP", xRatio = x2, yRatio = yRatio, durationMs = 40, delayAfterMs = 0)
+            )
+        )
+    }
+}
+
+fun KeyNode.withSyncedAnchor(
+    newXRatio: Float,
+    newYRatio: Float,
+    shiftSwipeEnd: Boolean = false
+): KeyNode {
+    val nx = newXRatio.coerceIn(0.03f, 0.97f)
+    val ny = newYRatio.coerceIn(0.05f, 0.95f)
+    val ex = if (shiftSwipeEnd) (endXRatio + (nx - xRatio)).coerceIn(0.03f, 0.97f) else endXRatio
+    val ey = if (shiftSwipeEnd) (endYRatio + (ny - yRatio)).coerceIn(0.05f, 0.95f) else endYRatio
+    val base = copy(xRatio = nx, yRatio = ny, endXRatio = ex, endYRatio = ey)
+    if (configJson.isBlank()) return base
+    val updatedCfg = when (val cfg = base.resolveControlConfig()) {
+        is MovementConfig -> cfg.copy(
+            centerXRatio = nx.coerceIn(0.06f, 0.45f),
+            centerYRatio = ny.coerceIn(0.20f, 0.90f)
+        )
+        is FpsViewConfig -> cfg.copy(anchorXRatio = nx, anchorYRatio = ny)
+        is FireViewConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+        is TapConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+        is HoldConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+        is RepeatedTapConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+        is MousePickConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+        is AimScopeConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+        is SwipeConfig -> cfg.copy(startXRatio = nx, startYRatio = ny, endXRatio = ex, endYRatio = ey)
+        is MacroConfig -> cfg.copy(xRatio = nx, yRatio = ny)
+    }
+    return base.withControlConfig(updatedCfg)
 }

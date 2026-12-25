@@ -14,7 +14,11 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.os.PowerManager
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -37,6 +41,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -49,26 +54,42 @@ import com.example.KeyForgeApp
 import com.example.MainActivity
 import com.example.R
 import com.example.data.BattlegroundButtonCatalog
+import com.example.data.model.AimScopeConfig
 import com.example.data.model.ButtonCategory
 import com.example.data.model.ComponentType
+import com.example.data.model.ControlConfigCodec
 import com.example.data.model.CustomCursorStyle
+import com.example.data.model.FireViewConfig
+import com.example.data.model.FpsViewConfig
+import com.example.data.model.HoldConfig
 import com.example.data.model.KeyNode
+import com.example.data.model.MacroConfig
+import com.example.data.model.MacroStep
+import com.example.data.model.MacroStepCodec
 import com.example.data.model.MouseControlMode
+import com.example.data.model.MousePickConfig
+import com.example.data.model.MovementConfig
 import com.example.data.model.NodeColorTag
 import com.example.data.model.PointerGrabStatus
+import com.example.data.model.RepeatedTapConfig
+import com.example.data.model.SwipeConfig
+import com.example.data.model.TapConfig
 import com.example.data.model.TouchBehaviorType
 import com.example.data.model.TouchRippleEvent
 import com.example.data.model.resolveControlConfig
 import com.example.data.model.withControlConfig
-import com.example.data.model.FpsViewConfig
-import com.example.data.model.MovementConfig
-import com.example.data.model.RepeatedTapConfig
+import com.example.data.model.withSyncedAnchor
 import com.example.engine.CursorSnapshot
 import com.example.engine.KeyLabelMapper
 import com.example.ui.custom.CustomCursorOverlayView
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -688,6 +709,15 @@ class KeymapOverlayService : Service() {
         }
     }
 
+    private fun applyNullPointerIconRecursive(view: View) {
+        applyNullPointerIcon(view)
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                applyNullPointerIconRecursive(view.getChildAt(i))
+            }
+        }
+    }
+
     private fun maxSupportedRefreshRate(): Float {
         return runCatching {
             val dm = getSystemService(DisplayManager::class.java)
@@ -736,8 +766,7 @@ class KeymapOverlayService : Service() {
 
     private fun shouldCursorSnapshotBeVisible(snap: CursorSnapshot): Boolean =
         isTargetAppVisible &&
-            !isEditMode &&
-            currentMouseMode != MouseControlMode.VIEW_LOCKED &&
+            (isEditMode || currentMouseMode != MouseControlMode.VIEW_LOCKED) &&
             snap.shouldShowCustomCursor
 
     private fun ensureCustomCursorOverlay() {
@@ -919,9 +948,14 @@ class KeymapOverlayService : Service() {
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         root.alpha = overlayOpacity
 
         root.post {
@@ -1184,10 +1218,17 @@ class KeymapOverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.CENTER }
+        ).apply {
+            gravity = Gravity.CENTER
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
+        applyNullPointerIconRecursive(panel)
         quickMenuView = panel
         runCatching { windowManager.addView(panel, params) }
         cursorIsTopmost = false
@@ -1197,15 +1238,18 @@ class KeymapOverlayService : Service() {
     @SuppressLint("ClickableViewAccessibility")
     private fun enterEditMode() {
         isEditMode = true
-        applyMouseMode(MouseControlMode.CURSOR_VISIBLE)
         removeViewSafe(hudOverlayView)
         hudOverlayView = null
+        removeViewSafe(quickMenuView)
+        quickMenuView = null
         removeViewSafe(editOverlayView)
+
+        app.container.inputBridge.setEditOverlayActive(true)
+        applyMouseMode(MouseControlMode.CURSOR_VISIBLE)
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#66060917"))
-            isFocusable = true
-            isFocusableInTouchMode = true
+            applyNullPointerIcon(this)
         }
 
         // Half-screen guide divider (LEFT: WASD / RIGHT: VIEW AIM)
@@ -1239,16 +1283,176 @@ class KeymapOverlayService : Service() {
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END)
         )
 
+        val trackOverlayView = object : View(this) {
+            private val ribbonPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+            }
+            private val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.BUTT
+                pathEffect = DashPathEffect(floatArrayOf(dp(10f).toFloat(), dp(7f).toFloat()), 0f)
+            }
+            private val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = dp(2.2f).toFloat()
+                color = Color.WHITE
+            }
+            private val macroLinkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = dp(1.5f).toFloat()
+                color = Color.parseColor("#88D946EF")
+                pathEffect = DashPathEffect(floatArrayOf(dp(5f).toFloat(), dp(5f).toFloat()), 0f)
+            }
+            private val arrowPath = Path()
+
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val w = width.toFloat().coerceAtLeast(1f)
+                val h = height.toFloat().coerceAtLeast(1f)
+
+                workingNodes.forEach { n ->
+                    if (n.componentType == ComponentType.SWIPE) {
+                        val sCfg = n.resolveControlConfig() as? SwipeConfig
+                        val sx = (sCfg?.startXRatio ?: n.xRatio) * w
+                        val sy = (sCfg?.startYRatio ?: n.yRatio) * h
+                        val ex = (sCfg?.endXRatio ?: n.endXRatio) * w
+                        val ey = (sCfg?.endYRatio ?: n.endYRatio) * h
+                        ribbonPaint.strokeWidth = dp(14f).toFloat()
+                        ribbonPaint.color = Color.parseColor("#40F59E0B")
+                        canvas.drawLine(sx, sy, ex, ey, ribbonPaint)
+
+                        stripePaint.strokeWidth = dp(5f).toFloat()
+                        stripePaint.color = Color.parseColor("#FFF59E0B")
+                        canvas.drawLine(sx, sy, ex, ey, stripePaint)
+
+                        val dx = ex - sx
+                        val dy = ey - sy
+                        val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                        if (dist > dp(16f)) {
+                            val angle = atan2(dy.toDouble(), dx.toDouble())
+                            val head = dp(10f).toFloat()
+                            val wing = Math.toRadians(28.0)
+                            arrowPath.reset()
+                            arrowPath.moveTo(
+                                ex - head * cos(angle - wing).toFloat(),
+                                ey - head * sin(angle - wing).toFloat()
+                            )
+                            arrowPath.lineTo(ex, ey)
+                            arrowPath.lineTo(
+                                ex - head * cos(angle + wing).toFloat(),
+                                ey - head * sin(angle + wing).toFloat()
+                            )
+                            canvas.drawPath(arrowPath, arrowPaint)
+                        }
+                    } else if (n.componentType == ComponentType.MACRO) {
+                        val mCfg = n.resolveControlConfig() as? MacroConfig
+                        val steps = MacroStepCodec.parse(mCfg?.stepsJson ?: n.macroStepsJson)
+                        var prevX = n.xRatio * w
+                        var prevY = n.yRatio * h
+                        steps.forEach { step ->
+                            when (step.type.uppercase()) {
+                                "TAP" -> {
+                                    val px = step.xRatio * w
+                                    val py = step.yRatio * h
+                                    canvas.drawLine(prevX, prevY, px, py, macroLinkPaint)
+                                    prevX = px
+                                    prevY = py
+                                }
+                                "SWIPE" -> {
+                                    val sx = step.xRatio * w
+                                    val sy = step.yRatio * h
+                                    val ex = step.endXRatio * w
+                                    val ey = step.endYRatio * h
+                                    canvas.drawLine(prevX, prevY, sx, sy, macroLinkPaint)
+                                    ribbonPaint.strokeWidth = dp(9f).toFloat()
+                                    ribbonPaint.color = Color.parseColor("#44F59E0B")
+                                    canvas.drawLine(sx, sy, ex, ey, ribbonPaint)
+                                    stripePaint.strokeWidth = dp(3.2f).toFloat()
+                                    stripePaint.color = Color.parseColor("#FFF59E0B")
+                                    canvas.drawLine(sx, sy, ex, ey, stripePaint)
+                                    prevX = ex
+                                    prevY = ey
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        root.addView(trackOverlayView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
         val canvasLayer = FrameLayout(this)
         root.addView(canvasLayer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+
+        val editParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            title = "KeyForgeEditOverlay"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+
+        fun setEditWindowFocusable(focusable: Boolean) {
+            val needFocusFallback = focusable && !app.container.inputBridge.diagnostics.value.isCapturing
+            val targetFlags = if (needFocusFallback) {
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            } else {
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            }
+            if (editParams.flags != targetFlags) {
+                editParams.flags = targetFlags
+                if (editOverlayView === root && root.isAttachedToWindow) {
+                    runCatching { windowManager.updateViewLayout(root, editParams) }
+                }
+            }
+            cursorIsTopmost = false
+            bringCustomCursorToFront()
+        }
+
+        val editTip = TextView(this).apply {
+            text = "Tip: Press & hold empty space to drop a button and save its next input"
+            setTextColor(Color.parseColor("#CC7DD3FC"))
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12f), dp(4f), dp(12f), dp(14f))
+        }
+        root.addView(
+            editTip,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            )
+        )
 
         val modalLayer = FrameLayout(this)
         root.addView(modalLayer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        fun showCapturePrompt(nodeIndex: Int, onDone: () -> Unit) {
+        fun showCapturePrompt(
+            nodeIndex: Int,
+            captureRole: String = "primary",
+            allowMouseMove: Boolean? = null,
+            onDone: () -> Unit
+        ) {
             if (nodeIndex !in workingNodes.indices) return
             modalLayer.removeAllViews()
             var captured = false
+            val effectiveAllowMove = allowMouseMove
+                ?: (captureRole == "fireViewLook" ||
+                    workingNodes[nodeIndex].componentType == ComponentType.FPS_VIEW)
+            setEditWindowFocusable(true)
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1269,7 +1473,12 @@ class KeymapOverlayService : Service() {
                 typeface = Typeface.DEFAULT_BOLD
             }
             val sub = TextView(this).apply {
-                text = "Binding \"${workingNodes[nodeIndex].label}\"\nPress ANY keyboard key, click/scroll mouse,\nor move mouse — it binds automatically."
+                val hintLine = if (effectiveAllowMove) {
+                    "Press ANY keyboard key, click/scroll mouse,\nor move mouse — it binds automatically."
+                } else {
+                    "Press ANY keyboard key, click mouse button,\nor scroll wheel — saves immediately."
+                }
+                text = "Binding \"${workingNodes[nodeIndex].label}\"\n$hintLine"
                 setTextColor(Color.WHITE)
                 textSize = 12f
                 gravity = Gravity.CENTER
@@ -1289,18 +1498,32 @@ class KeymapOverlayService : Service() {
                             is FpsViewConfig -> target.withControlConfig(
                                 curCfg.copy(inputBindingCode = code, inputBindingLabel = label)
                             )
-                            else -> target.copy(hotkeyCode = code, hotkeyLabel = label)
+                            is FireViewConfig -> if (captureRole == "fireViewLook") {
+                                target.withControlConfig(curCfg.copy(viewInputCode = code, viewInputLabel = label))
+                            } else {
+                                target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            }
+                            is SwipeConfig -> target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            is MacroConfig -> target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            is TapConfig -> target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            is HoldConfig -> target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            is RepeatedTapConfig -> target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            is MousePickConfig -> target.withControlConfig(curCfg.copy(mouseButtonCode = code, mouseButtonLabel = label))
+                            is AimScopeConfig -> target.withControlConfig(curCfg.copy(hotkeyCode = code, hotkeyLabel = label))
+                            else -> target.copy(hotkeyCode = code, hotkeyLabel = label, configJson = "")
                         }
                     }
                     modalLayer.removeAllViews()
+                    setEditWindowFocusable(false)
                     onDone()
                 }
             }
 
-            // Live evdev capture (catches physical keyboard, mouse clicks, scroll, AND mouse movement!)
-            app.container.inputBridge.setNextInputCaptureListener { code, label ->
-                bindAndClose(code, label)
-            }
+            // Live evdev capture (catches physical keyboard, mouse clicks, scroll, AND mouse movement when allowed)
+            app.container.inputBridge.setNextInputCaptureListener(
+                listener = { code, label -> bindAndClose(code, label) },
+                allowMouseMove = effectiveAllowMove
+            )
 
             // Direct View listeners fallback
             card.setOnKeyListener { _, keyCode, event ->
@@ -1326,7 +1549,9 @@ class KeymapOverlayService : Service() {
                         } else false
                     }
                     MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE -> {
-                        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return@setOnGenericMotionListener false
+                        if (!effectiveAllowMove || !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                            return@setOnGenericMotionListener false
+                        }
                         val lx = lastX
                         val ly = lastY
                         if (lx != null && ly != null) {
@@ -1367,16 +1592,19 @@ class KeymapOverlayService : Service() {
                     captured = true
                     app.container.inputBridge.setNextInputCaptureListener(null)
                     modalLayer.removeAllViews()
+                    setEditWindowFocusable(false)
                     onDone()
                 }
             }
             card.addView(cancel)
 
+            applyNullPointerIconRecursive(card)
             modalLayer.addView(
                 card,
                 FrameLayout.LayoutParams(dp(300f), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
             )
-            card.post { card.requestFocus() }
+            cursorIsTopmost = false
+            bringCustomCursorToFront()
         }
 
         fun showNodeSettingsSheet(index: Int, onChanged: () -> Unit) {
@@ -1470,12 +1698,59 @@ class KeymapOverlayService : Service() {
                         showNodeSettingsSheet(index, onChanged)
                     }
                 }
+                is FireViewConfig -> {
+                    addRowBtn("1. View Input: ${cfg.viewInputLabel} (Capture)", "#FF0EA5E9") {
+                        showCapturePrompt(index, "fireViewLook") {
+                            onChanged()
+                            showNodeSettingsSheet(index, onChanged)
+                        }
+                    }
+                    addRowBtn("2. Fire Trigger: ${cfg.hotkeyLabel} (Capture)", "#FFF59E0B") {
+                        showCapturePrompt(index, "fireViewTrigger") {
+                            onChanged()
+                            showNodeSettingsSheet(index, onChanged)
+                        }
+                    }
+                    addRowBtn("Keep Firing at Edge: ${if (cfg.keepFiringAtEdge) "ON" else "OFF"}") {
+                        workingNodes[index] = node.withControlConfig(cfg.copy(keepFiringAtEdge = !cfg.keepFiringAtEdge))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Horizontal Sens (X): ${cfg.sensitivityX} (+5)") {
+                        val nextX = if (cfg.sensitivityX >= 250) 40 else cfg.sensitivityX + 10
+                        workingNodes[index] = node.withControlConfig(cfg.copy(sensitivityX = nextX, useViewSensitivity = false))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Vertical Sens (Y): ${cfg.sensitivityY} (+5)") {
+                        val nextY = if (cfg.sensitivityY >= 250) 40 else cfg.sensitivityY + 10
+                        workingNodes[index] = node.withControlConfig(cfg.copy(sensitivityY = nextY, useViewSensitivity = false))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                }
                 is RepeatedTapConfig -> {
                     addRowBtn("Modify Hotkey (${node.hotkeyLabel})", "#FF0EA5E9") {
                         showCapturePrompt(index) {
                             onChanged()
                             showNodeSettingsSheet(index, onChanged)
                         }
+                    }
+                    addRowBtn("Type: ${node.touchType.label} (Tap to cycle)") {
+                        val allowed = listOf(
+                            TouchBehaviorType.TAP,
+                            TouchBehaviorType.PRESS,
+                            TouchBehaviorType.HOLD,
+                            TouchBehaviorType.LOOP_TAP,
+                            TouchBehaviorType.COOLDOWN_06
+                        )
+                        val next = allowed[(allowed.indexOf(node.touchType) + 1).coerceAtLeast(0) % allowed.size]
+                        val updatedNode = node.copy(touchType = next, configJson = "")
+                        workingNodes[index] = updatedNode.withControlConfig(
+                            ControlConfigCodec.synthesizeFromNode(updatedNode)
+                        )
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
                     }
                     addRowBtn("Repeat Interval: ${cfg.repeatIntervalMs}ms (+20ms)") {
                         val v = if (cfg.repeatIntervalMs >= 300) 40 else cfg.repeatIntervalMs + 20
@@ -1495,6 +1770,137 @@ class KeymapOverlayService : Service() {
                         showNodeSettingsSheet(index, onChanged)
                     }
                 }
+                is SwipeConfig -> {
+                    addRowBtn("Trigger Key/Mouse: ${cfg.hotkeyLabel} (Capture)", "#FF0EA5E9") {
+                        showCapturePrompt(index, allowMouseMove = false) {
+                            onChanged()
+                            showNodeSettingsSheet(index, onChanged)
+                        }
+                    }
+                    addRowBtn("Tip: Drag Start (S) & END pins for swipe stripe", "#FF1E293B") {}
+                    addRowBtn("Swipe Speed: ${String.format("%.2f", cfg.speedMultiplier)}x (+0.25x)") {
+                        val nextSpeed = if (cfg.speedMultiplier >= 3.0f) 0.5f else (cfg.speedMultiplier + 0.25f)
+                        workingNodes[index] = node.withControlConfig(cfg.copy(speedMultiplier = nextSpeed.coerceIn(0.25f, 4.0f)))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Swipe Sensitivity: ${String.format("%.2f", cfg.sensitivity)}x (+0.25x)") {
+                        val nextSens = if (cfg.sensitivity >= 2.5f) 0.5f else (cfg.sensitivity + 0.25f)
+                        workingNodes[index] = node.withControlConfig(cfg.copy(sensitivity = nextSens.coerceIn(0.25f, 3.0f)))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Base Duration: ${cfg.durationMs}ms (+40ms)") {
+                        val nextDur = if (cfg.durationMs >= 600) 40 else cfg.durationMs + 40
+                        workingNodes[index] = node.withControlConfig(cfg.copy(durationMs = nextDur))
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Swap Start ↔ End") {
+                        workingNodes[index] = node.withControlConfig(
+                            cfg.copy(
+                                startXRatio = cfg.endXRatio,
+                                startYRatio = cfg.endYRatio,
+                                endXRatio = cfg.startXRatio,
+                                endYRatio = cfg.startYRatio
+                            )
+                        )
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                }
+                is MacroConfig -> {
+                    val steps = MacroStepCodec.parse(cfg.stepsJson).toMutableList()
+                    val totalMs = MacroStepCodec.totalDurationMs(steps)
+                    fun saveSteps(updatedSteps: List<MacroStep>) {
+                        workingNodes[index] = node.withControlConfig(
+                            cfg.copy(stepsJson = MacroStepCodec.encode(updatedSteps))
+                        )
+                        onChanged()
+                        showNodeSettingsSheet(index, onChanged)
+                    }
+                    addRowBtn("Trigger Key/Mouse: ${cfg.hotkeyLabel} (Capture)", "#FF0EA5E9") {
+                        showCapturePrompt(index, allowMouseMove = false) {
+                            onChanged()
+                            showNodeSettingsSheet(index, onChanged)
+                        }
+                    }
+                    addRowBtn("${steps.size} Steps • ${totalMs}ms (Drag pins on screen)", "#FF1E293B") {}
+                    addRowBtn("+ Add Click (Tap)", "#FF9333EA") {
+                        val off = (steps.size % 4) * 0.05f
+                        steps.add(
+                            MacroStep(
+                                type = "TAP",
+                                xRatio = (cfg.xRatio + off).coerceIn(0.08f, 0.92f),
+                                yRatio = (cfg.yRatio + if (steps.size % 2 == 0) -0.05f else 0.06f).coerceIn(0.10f, 0.90f),
+                                durationMs = 40,
+                                delayAfterMs = 60
+                            )
+                        )
+                        saveSteps(steps)
+                    }
+                    addRowBtn("+ Add Swipe", "#FFD97706") {
+                        val sx = (cfg.xRatio - 0.06f).coerceIn(0.06f, 0.80f)
+                        val ex = (sx + 0.16f).coerceIn(0.12f, 0.94f)
+                        steps.add(
+                            MacroStep(
+                                type = "SWIPE",
+                                xRatio = sx,
+                                yRatio = cfg.yRatio,
+                                endXRatio = ex,
+                                endYRatio = cfg.yRatio,
+                                durationMs = 140,
+                                delayAfterMs = 60
+                            )
+                        )
+                        saveSteps(steps)
+                    }
+                    addRowBtn("+ Add Wait Delay (100ms)", "#FF0284C7") {
+                        steps.add(MacroStep(type = "DELAY", durationMs = 100))
+                        saveSteps(steps)
+                    }
+                    steps.forEachIndexed { sIdx, step ->
+                        val kind = step.type.uppercase()
+                        val sTitle = when (kind) {
+                            "SWIPE" -> "#${sIdx + 1} SWIPE (${step.durationMs}ms)"
+                            "DELAY" -> "#${sIdx + 1} WAIT (${step.durationMs}ms)"
+                            else -> "#${sIdx + 1} CLICK (${(step.xRatio * 100).roundToInt()}%, ${(step.yRatio * 100).roundToInt()}%)"
+                        }
+                        val rowHeader = TextView(this).apply {
+                            text = sTitle
+                            setTextColor(Color.parseColor("#FF7DD3FC"))
+                            textSize = 11.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            setPadding(0, dp(6f), 0, dp(2f))
+                        }
+                        card.addView(rowHeader)
+                        if (kind == "DELAY") {
+                            addRowBtn("Wait: ${step.durationMs}ms (+50ms)") {
+                                val nextWait = if (step.durationMs >= 1500) 50 else step.durationMs + 50
+                                steps[sIdx] = step.copy(durationMs = nextWait)
+                                saveSteps(steps)
+                            }
+                        } else {
+                            val durLabel = if (kind == "SWIPE") "Swipe Speed/Dur" else "Tap Hold"
+                            addRowBtn("$durLabel: ${step.durationMs}ms (+20ms)") {
+                                val maxD = if (kind == "SWIPE") 800 else 200
+                                val minD = if (kind == "SWIPE") 40 else 20
+                                val nextD = if (step.durationMs >= maxD) minD else step.durationMs + 20
+                                steps[sIdx] = step.copy(durationMs = nextD)
+                                saveSteps(steps)
+                            }
+                            addRowBtn("Delay After #${sIdx + 1}: ${step.delayAfterMs}ms (+40ms)") {
+                                val nextDelay = if (step.delayAfterMs >= 1200) 0 else step.delayAfterMs + 40
+                                steps[sIdx] = step.copy(delayAfterMs = nextDelay)
+                                saveSteps(steps)
+                            }
+                        }
+                        addRowBtn("Remove Step #${sIdx + 1}", "#FF7F1D1D") {
+                            steps.removeAt(sIdx)
+                            saveSteps(steps)
+                        }
+                    }
+                }
                 else -> {
                     addRowBtn("Modify Hotkey (${node.hotkeyLabel})", "#FF0EA5E9") {
                         showCapturePrompt(index) {
@@ -1503,9 +1909,18 @@ class KeymapOverlayService : Service() {
                         }
                     }
                     addRowBtn("Type: ${node.touchType.label} (Tap to cycle)") {
-                        val allowed = listOf(TouchBehaviorType.TAP, TouchBehaviorType.PRESS, TouchBehaviorType.HOLD, TouchBehaviorType.LOOP_TAP)
+                        val allowed = listOf(
+                            TouchBehaviorType.TAP,
+                            TouchBehaviorType.PRESS,
+                            TouchBehaviorType.HOLD,
+                            TouchBehaviorType.LOOP_TAP,
+                            TouchBehaviorType.COOLDOWN_06
+                        )
                         val next = allowed[(allowed.indexOf(node.touchType) + 1).coerceAtLeast(0) % allowed.size]
-                        workingNodes[index] = node.copy(touchType = next, configJson = "")
+                        val updatedNode = node.copy(touchType = next, configJson = "")
+                        workingNodes[index] = updatedNode.withControlConfig(
+                            ControlConfigCodec.synthesizeFromNode(updatedNode)
+                        )
                         onChanged()
                         showNodeSettingsSheet(index, onChanged)
                     }
@@ -1526,10 +1941,13 @@ class KeymapOverlayService : Service() {
             }
 
             scroll.addView(card)
+            applyNullPointerIconRecursive(scroll)
             modalLayer.addView(
                 scroll,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
             )
+            cursorIsTopmost = false
+            bringCustomCursorToFront()
         }
 
         fun rebuildNodes() {
@@ -1592,13 +2010,20 @@ class KeymapOverlayService : Service() {
                             curHlp.leftMargin = (currentLp.leftMargin + curSize - handleSizePx * 0.65f).toInt().coerceIn(0, (w - handleSizePx).coerceAtLeast(0))
                             curHlp.topMargin = (currentLp.topMargin + curSize - handleSizePx * 0.65f).toInt().coerceIn(0, (h - handleSizePx).coerceAtLeast(0))
                             resizeHandle.layoutParams = curHlp
+                            if (dragged && (workingNodes[idx].componentType == ComponentType.SWIPE || workingNodes[idx].componentType == ComponentType.MACRO)) {
+                                val nx = ((currentLp.leftMargin + curSize / 2f) / w).coerceIn(0.03f, 0.97f)
+                                val ny = ((currentLp.topMargin + curSize / 2f) / h).coerceIn(0.05f, 0.95f)
+                                workingNodes[idx] = workingNodes[idx].withSyncedAnchor(nx, ny, shiftSwipeEnd = false)
+                                trackOverlayView.invalidate()
+                            }
                             true
                         }
                         MotionEvent.ACTION_UP -> {
                             if (dragged) {
                                 val nx = ((currentLp.leftMargin + curSize / 2f) / w).coerceIn(0.03f, 0.97f)
                                 val ny = ((currentLp.topMargin + curSize / 2f) / h).coerceIn(0.05f, 0.95f)
-                                workingNodes[idx] = workingNodes[idx].copy(xRatio = nx, yRatio = ny)
+                                workingNodes[idx] = workingNodes[idx].withSyncedAnchor(nx, ny, shiftSwipeEnd = false)
+                                trackOverlayView.invalidate()
                             } else {
                                 showNodeSettingsSheet(idx) { rebuildNodes() }
                             }
@@ -1645,6 +2070,209 @@ class KeymapOverlayService : Service() {
 
                 canvasLayer.addView(nodeView, lp)
                 canvasLayer.addView(resizeHandle, hlp)
+
+                // Draggable END pin for SWIPE node (stretches swipe tape stripe)
+                if (node.componentType == ComponentType.SWIPE) {
+                    val sCfg = node.resolveControlConfig() as? SwipeConfig
+                    val endX = sCfg?.endXRatio ?: node.endXRatio
+                    val endY = sCfg?.endYRatio ?: node.endYRatio
+                    val endSizePx = dp(38f)
+                    val endPin = TextView(this).apply {
+                        text = "END"
+                        setTextColor(Color.parseColor("#FF0B0F29"))
+                        textSize = 10f
+                        typeface = Typeface.DEFAULT_BOLD
+                        gravity = Gravity.CENTER
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(Color.parseColor("#FFF59E0B"))
+                            setStroke(dp(2f), Color.WHITE)
+                        }
+                    }
+                    val elp = FrameLayout.LayoutParams(endSizePx, endSizePx).apply {
+                        leftMargin = (endX * w - endSizePx / 2f).toInt().coerceIn(0, (w - endSizePx).coerceAtLeast(0))
+                        topMargin = (endY * h - endSizePx / 2f).toInt().coerceIn(0, (h - endSizePx).coerceAtLeast(0))
+                    }
+                    var eDownX = 0f
+                    var eDownY = 0f
+                    var eStartL = 0
+                    var eStartT = 0
+                    endPin.setOnTouchListener { v, ev ->
+                        val p = v.layoutParams as FrameLayout.LayoutParams
+                        when (ev.action) {
+                            MotionEvent.ACTION_DOWN -> {
+                                eDownX = ev.rawX
+                                eDownY = ev.rawY
+                                eStartL = p.leftMargin
+                                eStartT = p.topMargin
+                                true
+                            }
+                            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                                val dx = ev.rawX - eDownX
+                                val dy = ev.rawY - eDownY
+                                p.leftMargin = (eStartL + dx).toInt().coerceIn(0, (w - endSizePx).coerceAtLeast(0))
+                                p.topMargin = (eStartT + dy).toInt().coerceIn(0, (h - endSizePx).coerceAtLeast(0))
+                                v.layoutParams = p
+                                val nx = ((p.leftMargin + endSizePx / 2f) / w).coerceIn(0.03f, 0.97f)
+                                val ny = ((p.topMargin + endSizePx / 2f) / h).coerceIn(0.05f, 0.95f)
+                                val curNode = workingNodes[idx]
+                                val curCfg = curNode.resolveControlConfig() as? SwipeConfig
+                                workingNodes[idx] = if (curCfg != null) {
+                                    curNode.withControlConfig(curCfg.copy(endXRatio = nx, endYRatio = ny))
+                                } else {
+                                    curNode.copy(endXRatio = nx, endYRatio = ny)
+                                }
+                                trackOverlayView.invalidate()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+                    canvasLayer.addView(endPin, elp)
+                }
+
+                // Draggable step pins for MACRO node (Clicks & Swipes)
+                if (node.componentType == ComponentType.MACRO) {
+                    val mCfg = node.resolveControlConfig() as? MacroConfig
+                    val steps = MacroStepCodec.parse(mCfg?.stepsJson ?: node.macroStepsJson)
+                    val pinSizePx = dp(30f)
+
+                    fun attachMacroPin(
+                        stepIdx: Int,
+                        isEnd: Boolean,
+                        pxRatio: Float,
+                        pyRatio: Float,
+                        pinLabel: String,
+                        bgHex: String
+                    ) {
+                        val pin = TextView(this).apply {
+                            text = pinLabel
+                            setTextColor(Color.WHITE)
+                            textSize = 9.5f
+                            typeface = Typeface.DEFAULT_BOLD
+                            gravity = Gravity.CENTER
+                            background = GradientDrawable().apply {
+                                shape = GradientDrawable.OVAL
+                                setColor(Color.parseColor(bgHex))
+                                setStroke(dp(1.5f), Color.WHITE)
+                            }
+                        }
+                        val plp = FrameLayout.LayoutParams(pinSizePx, pinSizePx).apply {
+                            leftMargin = (pxRatio * w - pinSizePx / 2f).toInt().coerceIn(0, (w - pinSizePx).coerceAtLeast(0))
+                            topMargin = (pyRatio * h - pinSizePx / 2f).toInt().coerceIn(0, (h - pinSizePx).coerceAtLeast(0))
+                        }
+                        var mDownX = 0f
+                        var mDownY = 0f
+                        var mStartL = 0
+                        var mStartT = 0
+                        pin.setOnTouchListener { v, ev ->
+                            val p = v.layoutParams as FrameLayout.LayoutParams
+                            when (ev.action) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    mDownX = ev.rawX
+                                    mDownY = ev.rawY
+                                    mStartL = p.leftMargin
+                                    mStartT = p.topMargin
+                                    true
+                                }
+                                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                                    p.leftMargin = (mStartL + (ev.rawX - mDownX)).toInt().coerceIn(0, (w - pinSizePx).coerceAtLeast(0))
+                                    p.topMargin = (mStartT + (ev.rawY - mDownY)).toInt().coerceIn(0, (h - pinSizePx).coerceAtLeast(0))
+                                    v.layoutParams = p
+                                    val nx = ((p.leftMargin + pinSizePx / 2f) / w).coerceIn(0.03f, 0.97f)
+                                    val ny = ((p.topMargin + pinSizePx / 2f) / h).coerceIn(0.05f, 0.95f)
+                                    val curNode = workingNodes[idx]
+                                    val curCfg = curNode.resolveControlConfig() as? MacroConfig
+                                    val curSteps = MacroStepCodec.parse(curCfg?.stepsJson ?: curNode.macroStepsJson).toMutableList()
+                                    if (stepIdx in curSteps.indices && curCfg != null) {
+                                        val s = curSteps[stepIdx]
+                                        curSteps[stepIdx] = if (isEnd) s.copy(endXRatio = nx, endYRatio = ny) else s.copy(xRatio = nx, yRatio = ny)
+                                        workingNodes[idx] = curNode.withControlConfig(curCfg.copy(stepsJson = MacroStepCodec.encode(curSteps)))
+                                    }
+                                    trackOverlayView.invalidate()
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        canvasLayer.addView(pin, plp)
+                    }
+
+                    steps.forEachIndexed { stepIdx, step ->
+                        when (step.type.uppercase()) {
+                            "TAP" -> attachMacroPin(stepIdx, false, step.xRatio, step.yRatio, "#${stepIdx + 1}", "#FFD946EF")
+                            "SWIPE" -> {
+                                attachMacroPin(stepIdx, false, step.xRatio, step.yRatio, "${stepIdx + 1}S", "#FFF59E0B")
+                                attachMacroPin(stepIdx, true, step.endXRatio, step.endYRatio, "${stepIdx + 1}E", "#FF121836")
+                            }
+                        }
+                    }
+                }
+            }
+            applyNullPointerIconRecursive(canvasLayer)
+            trackOverlayView.invalidate()
+            cursorIsTopmost = false
+            bringCustomCursorToFront()
+        }
+
+        // Press & hold anywhere on empty canvas to drop an empty button and capture its next input
+        var holdStartX = 0f
+        var holdStartY = 0f
+        var holdTriggered = false
+        var longPressRunnable: Runnable? = null
+        canvasLayer.setOnTouchListener { _, event ->
+            if (modalLayer.childCount > 0) return@setOnTouchListener false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    holdStartX = event.x
+                    holdStartY = event.y
+                    holdTriggered = false
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    val r = Runnable {
+                        if (!isEditMode || modalLayer.childCount > 0) return@Runnable
+                        holdTriggered = true
+                        triggerHapticTick()
+                        val (rw, rh) = realScreenSize()
+                        val w = canvasLayer.width.coerceAtLeast(rw)
+                        val h = canvasLayer.height.coerceAtLeast(rh)
+                        val xRatio = (holdStartX / w.toFloat()).coerceIn(0.03f, 0.97f)
+                        val yRatio = (holdStartY / h.toFloat()).coerceIn(0.05f, 0.95f)
+                        workingNodes.add(
+                            KeyNode(
+                                profileId = currentProfileId,
+                                componentType = ComponentType.TOUCH,
+                                label = "Key",
+                                hotkeyCode = 0,
+                                hotkeyLabel = "Unset",
+                                xRatio = xRatio,
+                                yRatio = yRatio,
+                                radiusDp = 24f,
+                                touchType = TouchBehaviorType.TAP,
+                                colorTag = NodeColorTag.CYAN
+                            )
+                        )
+                        val newIdx = workingNodes.lastIndex
+                        rebuildNodes()
+                        showCapturePrompt(newIdx, allowMouseMove = false) { rebuildNodes() }
+                    }
+                    longPressRunnable = r
+                    mainHandler.postDelayed(r, 420L)
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val slop = dp(12f).toFloat()
+                    if (!holdTriggered && (abs(event.x - holdStartX) > slop || abs(event.y - holdStartY) > slop)) {
+                        longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                        longPressRunnable = null
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    longPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                    longPressRunnable = null
+                    true
+                }
+                else -> false
             }
         }
 
@@ -1690,6 +2318,9 @@ class KeymapOverlayService : Service() {
                             setColor(Color.parseColor("#FF1A224F"))
                         }
                         setOnClickListener {
+                            val starterMacro = if (tmpl.componentType == ComponentType.MACRO) {
+                                MacroStepCodec.defaultStarterMacro(tmpl.defaultX, tmpl.defaultY)
+                            } else "[]"
                             workingNodes.add(
                                 KeyNode(
                                     profileId = currentProfileId,
@@ -1699,10 +2330,17 @@ class KeymapOverlayService : Service() {
                                     hotkeyLabel = tmpl.defaultHotkeyLabel,
                                     xRatio = tmpl.defaultX,
                                     yRatio = tmpl.defaultY,
+                                    endXRatio = (tmpl.defaultX + 0.18f).coerceAtMost(0.94f),
+                                    endYRatio = tmpl.defaultY,
                                     radiusDp = tmpl.defaultRadiusDp,
                                     touchType = tmpl.defaultTouchType,
                                     colorTag = tmpl.defaultColor,
+                                    swipeDurationMs = 180,
+                                    swipeSpeed = 1.0f,
+                                    swipeSensitivity = 1.0f,
+                                    macroStepsJson = starterMacro,
                                     switchMouseDisplay = tmpl.componentType == ComponentType.FPS_VIEW ||
+                                        tmpl.componentType == ComponentType.FIRE_VIEW ||
                                         tmpl.componentType == ComponentType.MOUSE_PICK ||
                                         tmpl.label == "Backpack" || tmpl.label == "Map"
                                 )
@@ -1711,7 +2349,10 @@ class KeymapOverlayService : Service() {
                             modalLayer.removeAllViews()
                             rebuildNodes()
                             // Immediately capture next keyboard/mouse button!
-                            showCapturePrompt(newIdx) { rebuildNodes() }
+                            showCapturePrompt(
+                                nodeIndex = newIdx,
+                                allowMouseMove = tmpl.componentType == ComponentType.FPS_VIEW
+                            ) { rebuildNodes() }
                         }
                     }
                     val blp = LinearLayout.LayoutParams(dp(260f), LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -1731,10 +2372,13 @@ class KeymapOverlayService : Service() {
             }
             container.addView(close)
 
+            applyNullPointerIconRecursive(container)
             modalLayer.addView(
                 container,
                 FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
             )
+            cursorIsTopmost = false
+            bringCustomCursorToFront()
         }
 
         val toolbarScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
@@ -1771,6 +2415,7 @@ class KeymapOverlayService : Service() {
         toolbar.addView(makeBarBtn("+ Add") { showCategoryAddPicker() })
         toolbar.addView(makeBarBtn("Save", highlight = true) { exitEditMode(save = true) })
         toolbarScroll.addView(toolbar)
+        applyNullPointerIconRecursive(toolbarScroll)
 
         root.addView(
             toolbarScroll,
@@ -1783,24 +2428,18 @@ class KeymapOverlayService : Service() {
 
         root.post { rebuildNodes() }
 
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        )
-
         editOverlayView = root
-        runCatching { windowManager.addView(root, params) }
+        runCatching { windowManager.addView(root, editParams) }
         cursorIsTopmost = false
         bringCustomCursorToFront()
+        updateCustomCursorView(app.container.inputBridge.customCursorEngine.snapshot())
     }
 
     private fun exitEditMode(save: Boolean) {
         isEditMode = false
         removeViewSafe(editOverlayView)
         editOverlayView = null
+        app.container.inputBridge.setEditOverlayActive(false)
         if (save && currentProfileId > 0L) {
             val snapshot = workingNodes.toList()
             serviceScope.launch {
@@ -1816,6 +2455,8 @@ class KeymapOverlayService : Service() {
         if (isTargetAppVisible) {
             showHudOverlay()
             applyMouseMode(currentMouseMode)
+            cursorIsTopmost = false
+            bringCustomCursorToFront()
         }
     }
 
@@ -1844,7 +2485,15 @@ class KeymapOverlayService : Service() {
                 ComponentType.JOYSTICK -> "WASD"
                 ComponentType.FPS_VIEW -> if (node.xRatio < 0.52f) "VIEW\n→R" else "VIEW"
                 ComponentType.FIRE_VIEW -> "FIRE\nVIEW"
-                else -> node.hotkeyLabel.ifBlank { node.label }
+                ComponentType.SWIPE -> "SWIPE\n${node.hotkeyLabel.ifBlank { "Unset" }}"
+                ComponentType.MACRO -> {
+                    val cnt = MacroStepCodec.parse((node.resolveControlConfig() as? MacroConfig)?.stepsJson ?: node.macroStepsJson).size
+                    "MACRO\n${node.hotkeyLabel.ifBlank { "Unset" }}\n${cnt}x"
+                }
+                else -> {
+                    val base = node.hotkeyLabel.ifBlank { node.label }
+                    if (node.touchType == TouchBehaviorType.COOLDOWN_06) "$base\n0.6s" else base
+                }
             }
             text = main + suffix
             setTextColor(Color.WHITE)

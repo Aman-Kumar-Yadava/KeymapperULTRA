@@ -46,8 +46,8 @@ object BattlegroundButtonCatalog {
 
         // ADVANCED
         BattlegroundButtonTemplate("adv_touch", "Custom Touch", ButtonCategory.ADVANCED, ComponentType.TOUCH, 0, "Unset", TouchBehaviorType.TAP, NodeColorTag.INDIGO, 24f, 0.50f, 0.50f, "General single-point touch trigger"),
-        BattlegroundButtonTemplate("adv_swipe", "Swipe Action", ButtonCategory.ADVANCED, ComponentType.SWIPE, 0, "Unset", TouchBehaviorType.TAP, NodeColorTag.AMBER, 24f, 0.45f, 0.50f, "Directional finger swipe"),
-        BattlegroundButtonTemplate("adv_macro", "Macro Combo", ButtonCategory.ADVANCED, ComponentType.MACRO, 0, "Unset", TouchBehaviorType.TAP, NodeColorTag.MAGENTA, 24f, 0.56f, 0.56f, "Multi-step timed combo sequence")
+        BattlegroundButtonTemplate("adv_swipe", "Swipe Action", ButtonCategory.ADVANCED, ComponentType.SWIPE, 0, "Unset", TouchBehaviorType.TAP, NodeColorTag.AMBER, 24f, 0.42f, 0.50f, "Draggable swipe stripe with speed & sensitivity"),
+        BattlegroundButtonTemplate("adv_macro", "Macro Combo", ButtonCategory.ADVANCED, ComponentType.MACRO, 0, "Unset", TouchBehaviorType.TAP, NodeColorTag.MAGENTA, 24f, 0.56f, 0.56f, "Multi-click & swipe combo with custom delays")
     )
 
     fun byCategory(category: ButtonCategory): List<BattlegroundButtonTemplate> =
