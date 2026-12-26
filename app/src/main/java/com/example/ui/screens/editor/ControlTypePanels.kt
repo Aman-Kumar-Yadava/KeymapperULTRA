@@ -962,13 +962,15 @@ fun MacroSettingsPanel(
                                     commitSteps(mutable)
                                 }
                             )
-                            MacroStepDelayRow(
-                                stepIndex = idx,
-                                kindLabel = "Swipe",
-                                delayAfterMs = step.delayAfterMs,
-                                onUpdateDelay = { nextDelay ->
+                            StepperSliderRow(
+                                label = "Delay After Swipe (ms)",
+                                value = step.delayAfterMs.toFloat(),
+                                range = 0f..3000f,
+                                displayText = "${step.delayAfterMs} ms",
+                                step = 20f,
+                                onChange = { v ->
                                     val mutable = steps.toMutableList()
-                                    mutable[idx] = step.copy(delayAfterMs = nextDelay.coerceIn(0, 3000))
+                                    mutable[idx] = step.copy(delayAfterMs = v.roundToInt().coerceIn(0, 3000))
                                     commitSteps(mutable)
                                 }
                             )
@@ -1034,13 +1036,15 @@ fun MacroSettingsPanel(
                                     commitSteps(mutable)
                                 }
                             )
-                            MacroStepDelayRow(
-                                stepIndex = idx,
-                                kindLabel = "Click",
-                                delayAfterMs = step.delayAfterMs,
-                                onUpdateDelay = { nextDelay ->
+                            StepperSliderRow(
+                                label = "Delay After Click (ms)",
+                                value = step.delayAfterMs.toFloat(),
+                                range = 0f..3000f,
+                                displayText = "${step.delayAfterMs} ms",
+                                step = 20f,
+                                onChange = { v ->
                                     val mutable = steps.toMutableList()
-                                    mutable[idx] = step.copy(delayAfterMs = nextDelay.coerceIn(0, 3000))
+                                    mutable[idx] = step.copy(delayAfterMs = v.roundToInt().coerceIn(0, 3000))
                                     commitSteps(mutable)
                                 }
                             )
@@ -1072,66 +1076,6 @@ fun MacroSettingsPanel(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MacroStepDelayRow(
-    stepIndex: Int,
-    kindLabel: String,
-    delayAfterMs: Int,
-    onUpdateDelay: (Int) -> Unit
-) {
-    if (delayAfterMs > 0) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "Delay After $kindLabel: $delayAfterMs ms",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = KfTextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = { onUpdateDelay(0) },
-                    modifier = Modifier.testTag("macro_delete_delay_$stepIndex")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = "Delete delay after step ${stepIndex + 1}",
-                        tint = KfAmberWarning
-                    )
-                }
-            }
-            StepperSliderRow(
-                label = "Delay (ms)",
-                value = delayAfterMs.toFloat(),
-                range = 0f..3000f,
-                displayText = "$delayAfterMs ms",
-                step = 20f,
-                onChange = { v -> onUpdateDelay(v.roundToInt().coerceIn(0, 3000)) }
-            )
-        }
-    } else {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(
-                text = "Delay After $kindLabel: Deleted (0 ms)",
-                style = MaterialTheme.typography.bodySmall,
-                color = KfTextPrimary.copy(alpha = 0.7f),
-                modifier = Modifier.weight(1f)
-            )
-            WhiteActionButton(
-                text = "+ Add Delay",
-                onClick = { onUpdateDelay(60) },
-                testTag = "macro_add_delay_$stepIndex"
-            )
         }
     }
 }

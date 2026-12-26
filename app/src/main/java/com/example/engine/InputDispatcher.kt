@@ -36,8 +36,7 @@ private class DaemonTouchInjectionSink(
     private val privilegeManager: PrivilegeManager,
     private val appApkPath: String,
     private val onDaemonError: (String) -> Unit,
-    private val onCursorState: (SystemCursorState, String?) -> Unit,
-    private val onPointersReset: () -> Unit = {}
+    private val onCursorState: (SystemCursorState, String?) -> Unit
 ) : TouchInjectionSink {
 
     private var serverProcess: Process? = null
@@ -125,10 +124,6 @@ private class DaemonTouchInjectionSink(
                 while (isReady && !Thread.currentThread().isInterrupted) {
                     val line = reader.readLine() ?: break
                     when {
-                        line == "ERR:POINTERS_RESET" -> {
-                            onPointersReset()
-                            onDaemonError("Injector recovered pointer stream cleanly.")
-                        }
                         line.startsWith("ERR:") -> {
                             onDaemonError("Injector reported: $line")
                         }
@@ -212,7 +207,7 @@ class InputDispatcher(
     private val privilegeManager: PrivilegeManager,
     appApkPath: String = "",
     private val customSink: TouchInjectionSink? = null,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(3))
 ) {
     companion object {
         const val OWNER_JOYSTICK = "sys_joystick"
@@ -226,14 +221,10 @@ class InputDispatcher(
     val slotAllocator = PointerSlotAllocator()
     private val dispatchLock = Any()
     private val activeLoopJobs = ConcurrentHashMap<String, Job>()
-    private val latestLoopRunIdByKey = ConcurrentHashMap<String, Long>()
-    private val loopRunSeq = AtomicLong(0L)
     private val activeMacroJobs = ConcurrentHashMap<String, Job>()
     private val latestRunIdByKey = ConcurrentHashMap<String, Long>()
     private val macroRunSeq = AtomicLong(0L)
     private val activeTapJobs = ConcurrentHashMap<String, Job>()
-    private val latestTapRunIdByKey = ConcurrentHashMap<String, Long>()
-    private val tapRunSeq = AtomicLong(0L)
 
     @Volatile
     private var isInjectionAllowed: Boolean = true
@@ -250,9 +241,6 @@ class InputDispatcher(
     @Volatile
     private var onCursorStateListener: ((SystemCursorState, String?) -> Unit)? = null
 
-    @Volatile
-    private var onPointersResetListener: (() -> Unit)? = null
-
     private val sink: TouchInjectionSink = customSink ?: DaemonTouchInjectionSink(
         privilegeManager = privilegeManager,
         appApkPath = appApkPath,
@@ -262,12 +250,6 @@ class InputDispatcher(
         },
         onCursorState = { state, msg ->
             onCursorStateListener?.invoke(state, msg)
-        },
-        onPointersReset = {
-            synchronized(dispatchLock) {
-                slotAllocator.releaseAll()
-            }
-            onPointersResetListener?.invoke()
         }
     )
 
@@ -297,10 +279,6 @@ class InputDispatcher(
 
     fun setCursorStateListener(listener: ((SystemCursorState, String?) -> Unit)?) {
         onCursorStateListener = listener
-    }
-
-    fun setPointersResetListener(listener: (() -> Unit)?) {
-        onPointersResetListener = listener
     }
 
     fun setSystemCursorHidden(hidden: Boolean): Boolean {
@@ -407,8 +385,6 @@ class InputDispatcher(
 
     fun dispatchTap(ownerKey: String, xPx: Int, yPx: Int, holdMs: Long = 28L): Boolean {
         if (!sink.isReady || !isInjectionAllowed) return false
-        val runId = tapRunSeq.incrementAndGet()
-        latestTapRunIdByKey[ownerKey] = runId
         activeTapJobs.remove(ownerKey)?.cancel()
         val downOk = pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())
         if (downOk) {
@@ -418,15 +394,11 @@ class InputDispatcher(
                     delay(safeHold)
                 } finally {
                     withContext(NonCancellable) {
-                        if (latestTapRunIdByKey[ownerKey] == runId) {
-                            pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
-                            activeTapJobs.remove(ownerKey)
-                        }
+                        pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
+                        activeTapJobs.remove(ownerKey)
                     }
                 }
             }
-        } else {
-            latestTapRunIdByKey.remove(ownerKey, runId)
         }
         return downOk
     }
@@ -638,18 +610,16 @@ class InputDispatcher(
     ) {
         stopLoopTap(ownerKey)
         if (!sink.isReady || !isInjectionAllowed) return
-        val runId = loopRunSeq.incrementAndGet()
-        latestLoopRunIdByKey[ownerKey] = runId
         val safeInterval = intervalMs.coerceIn(20, 2000).toLong()
         val safeTapLen = tapDurationMs.coerceIn(10, 500).toLong()
         val startTime = System.currentTimeMillis()
         activeLoopJobs[ownerKey] = scope.launch {
             try {
-                while (isActive && isInjectionAllowed && latestLoopRunIdByKey[ownerKey] == runId) {
+                while (isActive && isInjectionAllowed) {
                     if (maxDurationMs > 0 && System.currentTimeMillis() - startTime >= maxDurationMs) {
                         break
                     }
-                    if (!isInjectionAllowed || latestLoopRunIdByKey[ownerKey] != runId) break
+                    if (!isInjectionAllowed) break
                     if (pointerDown(ownerKey, PointerScope.GAME_ACTION, xPx.toFloat(), yPx.toFloat())) {
                         onInjection()
                     } else if (!isInjectionAllowed) {
@@ -659,27 +629,22 @@ class InputDispatcher(
                         delay(safeTapLen)
                     } finally {
                         withContext(NonCancellable) {
-                            if (latestLoopRunIdByKey[ownerKey] == runId) {
-                                pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
-                            }
+                            pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
                         }
                     }
-                    if (!isInjectionAllowed || latestLoopRunIdByKey[ownerKey] != runId) break
+                    if (!isInjectionAllowed) break
                     delay((safeInterval - safeTapLen).coerceAtLeast(10L))
                 }
             } finally {
                 withContext(NonCancellable) {
-                    if (latestLoopRunIdByKey[ownerKey] == runId) {
-                        pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
-                        activeLoopJobs.remove(ownerKey)
-                    }
+                    pointerUp(ownerKey, xPx.toFloat(), yPx.toFloat())
+                    activeLoopJobs.remove(ownerKey)
                 }
             }
         }
     }
 
     fun stopLoopTap(ownerKey: String) {
-        latestLoopRunIdByKey[ownerKey] = loopRunSeq.incrementAndGet()
         activeLoopJobs.remove(ownerKey)?.cancel()
         pointerUp(ownerKey)
     }
@@ -694,10 +659,6 @@ class InputDispatcher(
     fun stopAll() {
         macroRunSeq.incrementAndGet()
         latestRunIdByKey.clear()
-        loopRunSeq.incrementAndGet()
-        latestLoopRunIdByKey.clear()
-        tapRunSeq.incrementAndGet()
-        latestTapRunIdByKey.clear()
         activeLoopJobs.values.forEach { it.cancel() }
         activeLoopJobs.clear()
         activeMacroJobs.values.forEach { it.cancel() }
