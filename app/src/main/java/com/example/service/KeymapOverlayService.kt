@@ -1889,10 +1889,21 @@ class KeymapOverlayService : Service() {
                                 steps[sIdx] = step.copy(durationMs = nextD)
                                 saveSteps(steps)
                             }
-                            addRowBtn("Delay After #${sIdx + 1}: ${step.delayAfterMs}ms (+40ms)") {
-                                val nextDelay = if (step.delayAfterMs >= 1200) 0 else step.delayAfterMs + 40
-                                steps[sIdx] = step.copy(delayAfterMs = nextDelay)
-                                saveSteps(steps)
+                            if (step.delayAfterMs > 0) {
+                                addRowBtn("Delay After #${sIdx + 1}: ${step.delayAfterMs}ms (+40ms)") {
+                                    val nextDelay = if (step.delayAfterMs >= 1200) 0 else step.delayAfterMs + 40
+                                    steps[sIdx] = step.copy(delayAfterMs = nextDelay)
+                                    saveSteps(steps)
+                                }
+                                addRowBtn("Delete Delay #${sIdx + 1}", "#FF92400E") {
+                                    steps[sIdx] = step.copy(delayAfterMs = 0)
+                                    saveSteps(steps)
+                                }
+                            } else {
+                                addRowBtn("+ Add Delay #${sIdx + 1} (60ms)") {
+                                    steps[sIdx] = step.copy(delayAfterMs = 60)
+                                    saveSteps(steps)
+                                }
                             }
                         }
                         addRowBtn("Remove Step #${sIdx + 1}", "#FF7F1D1D") {

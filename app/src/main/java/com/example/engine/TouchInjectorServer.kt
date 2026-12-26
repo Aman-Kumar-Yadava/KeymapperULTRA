@@ -67,6 +67,7 @@ object TouchInjectorServer {
     private var invisiblePointerIcon: PointerIcon? = null
     private var nullTypePointerIcon: PointerIcon? = null
     private var lastActionWasUp = false
+    private var lastActionWasTransition = false
 
     private fun nextEventTime(forceBump: Boolean = false): Long {
         val now = SystemClock.uptimeMillis()
@@ -503,11 +504,14 @@ object TouchInjectorServer {
     private fun handleDown(slot: Int, x: Float, y: Float) {
         coordX[slot] = x
         coordY[slot] = y
-        val now = nextEventTime(forceBump = lastActionWasUp)
+        // Force a strictly increasing uptimeMillis on every finger-down transition so Android
+        // InputDispatcher never sees same-ms DOWN/UP/POINTER_DOWN pairs across rapid parallel loops.
+        val now = nextEventTime(forceBump = lastEventTime > 0L)
         lastActionWasUp = false
 
         if (active[slot]) {
             emitEvent(MotionEvent.ACTION_MOVE, now)
+            lastActionWasTransition = false
             return
         }
 
@@ -522,6 +526,7 @@ object TouchInjectorServer {
                 (pointerIndex shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
             emitEvent(action, now)
         }
+        lastActionWasTransition = true
     }
 
     private fun handleMove(slot: Int, x: Float, y: Float) {
@@ -531,8 +536,9 @@ object TouchInjectorServer {
             handleDown(slot, x, y)
             return
         }
-        val now = nextEventTime()
+        val now = nextEventTime(forceBump = lastActionWasTransition)
         lastActionWasUp = false
+        lastActionWasTransition = false
         emitEvent(MotionEvent.ACTION_MOVE, now)
     }
 
@@ -540,7 +546,7 @@ object TouchInjectorServer {
         if (!active[slot]) return
         coordX[slot] = x
         coordY[slot] = y
-        val now = nextEventTime()
+        val now = nextEventTime(forceBump = lastEventTime > 0L)
         val countBefore = activeCount()
 
         if (countBefore <= 1) {
@@ -554,6 +560,7 @@ object TouchInjectorServer {
             active[slot] = false
         }
         lastActionWasUp = true
+        lastActionWasTransition = true
     }
 
     private fun releaseAll() {
@@ -617,15 +624,13 @@ object TouchInjectorServer {
         runCatching { setDisplayIdMethod?.invoke(event, 0) }
 
         val masked = action and MotionEvent.ACTION_MASK
-        // Wait for state transitions so InputDispatcher strictly orders multi-finger DOWN/UP pairs;
-        // stream continuous MOVE events asynchronously for zero-latency camera/joystick smoothness.
-        val injectMode = if (masked == MotionEvent.ACTION_MOVE) {
-            INJECT_INPUT_EVENT_MODE_ASYNC
-        } else {
-            INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT
-        }
+        // Always inject in ASYNC mode: TouchInjectorServer reads stdin sequentially on a single
+        // thread, and InputManager enqueues events into system_server's FIFO mInboundQueue in call
+        // order. Using WAIT_FOR_RESULT on rapid POINTER_DOWN/POINTER_UP transitions (e.g. 100ms
+        // loop taps or macros alongside WASD + Fire+View) stalls behind game frames and triggers
+        // synchronous timeout rejections that can ACTION_CANCEL active held fingers.
         val ok = runCatching {
-            val result = method.invoke(im, event, injectMode)
+            val result = method.invoke(im, event, INJECT_INPUT_EVENT_MODE_ASYNC)
             result != false
         }.onFailure { err ->
             println("ERR:INJECT_EXCEPTION:${err.javaClass.simpleName}")
@@ -659,10 +664,12 @@ object TouchInjectorServer {
                         0
                     )
                     setDisplayIdMethod?.invoke(cancelEv, 0)
-                    method.invoke(im, cancelEv, INJECT_INPUT_EVENT_MODE_WAIT_FOR_RESULT)
+                    method.invoke(im, cancelEv, INJECT_INPUT_EVENT_MODE_ASYNC)
                     cancelEv.recycle()
                     active.fill(false)
                     consecutiveFailures = 0
+                    println("ERR:POINTERS_RESET")
+                    System.out.flush()
                 }
             }
         } else {
